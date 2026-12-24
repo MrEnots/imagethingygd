@@ -1,21 +1,19 @@
 # GD Art Importer
-A standalone Geode mod project for Windows x64, Geode 6.1.0 / Geometry Dash 2.2091. It does not require BetterEdit or Python.
+A standalone Geode mod for Windows x64, Geode 6.1.0 / Geometry Dash 2.2091. No BetterEdit or Python required.
 
-## Build (source package; this is not an installable .geode yet)
-Install the official Geode CLI, LLVM/Clang and Ninja, plus Visual Studio Build Tools, then install Geode SDK v6.1.0 using the Geode CLI. Verify GEODE_SDK points at that SDK. In the project folder run `geode build --ninja`. The project includes a Windows GitHub Actions build; in a private GitHub repo, run the "Build Windows mod" workflow and download its artifact.
+## Install
+Download the Windows build artifact from a successful GitHub Actions run. Extract it and put the compiled enots.gdartimporter.geode file in GD's geode/mods folder. Restart GD. Do not rename the source zip to .geode.
 
-Copy only the compiled enots.gdartimporter.geode into GD's geode/mods folder, then restart the game. Do not rename the source zip to .geode.
-
-## Using the compiled mod
+## Use
 - Save your level and open the editor.
-- Click Import Art.
-- Select a PNG, JPEG, BMP, GIF, or TIFF; WebP depends on installed Windows codecs.
-- Confirm the object count. It calls the editor's native paste function, not the clipboard.
-- Change object budget, image resolution, width, group, or layer in the Geode settings for GD Art Importer.
-- Try a test level first; the GD hooks and object rendering require in-game validation.
+- Click Import Art and choose a PNG, JPEG, BMP, GIF or TIFF. WebP depends on installed Windows codecs.
+- The optimizer searches an arrangement of overlapping, independently rotated and stretched rectangles, ellipses and right triangles.
+- Confirm the shape count and estimated error. Shapes are placed near your editor camera using the native editor paste function.
+- In Geode settings, adjust object limit, search effort, working image detail, error target, width, group and layer. Higher search effort can take longer. Lower target error prioritizes fidelity. The object limit is a ceiling, not a quota.
+- Try a separate test level first. Large imports can take time, and the game hook and rendered object appearance still need in-game validation.
 
 ## Optimization
-Compares a best-first adaptive rectangular partition with multiple quantized region merging strategies in both orientations. Chooses lowest RGB/alpha error, then fewest objects on a tie. Uses independently scaled object 3092 with HSV and static color channel 1010. This is heuristic, not proof of a global optimum. Transparent pixels are thresholded; only the first frame of animated images is decoded. Windows WIC handles image decoding locally. No internet accesses, uploads, save-file editing, or clipboard dependencies at runtime.
+The solver uses connected-region geometry estimates, residual-weighted randomized search, local refinement, overlapping paint layers, visible-pixel color refitting, and hidden-object pruning. It selects useful shapes based on RGB/alpha error reduction, not a pixel grid. Transparent coverage is restricted to thresholded opaque pixels. It can stop early when the target error is met. This is a heuristic, not a guaranteed global optimum. It checks the expected runtime sprite mappings for ellipse and triangle objects and falls back to rectangles if they are not available. Only the first frame of animated images is decoded.
 
-## Status
-The independent optimizer and Windows image decoder can be tested without Geode. The actual mod DLL could not be compiled in the current session because the SDK and CLI are not installed and GitHub DNS is unavailable to the terminal. Build before attempting installation; the native editor hook remains unverified in the real game.
+## Build and tests
+Install the official Geode CLI, LLVM/Clang, Ninja and Visual Studio Build Tools, then install Geode SDK v6.1.0 using the CLI. Set GEODE_SDK and run geode build --ninja, or use the included Windows GitHub Actions workflow. The independent tests in tests/vector.cpp exercise geometry, transparency, object budget, early stopping and serialization. They do not test the live Geometry Dash rendering.

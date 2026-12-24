@@ -9,7 +9,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: geode-sdk/build-geode-mod@main
+        id: geode-build
         with:
           sdk: given
           target: Win64
           combine: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GD-Art-Importer-Win64
+          path: ${{ steps.geode-build.outputs.build-output }}
+          if-no-files-found: error

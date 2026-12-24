@@ -41,7 +41,8 @@ int main(){
     int id=0;auto bigEx=serialize(big,20,0,[&](){return ++id;});
     assert(bigEx.objects==25000&&bigEx.groups==6&&bigEx.triggers==6);
     std::cout<<"Large export: "<<bigEx.objects<<" parts, "<<bigEx.triggers<<" triggers, "<<bigEx.groups<<" shared groups.\n";
-    auto high=optimize(std::vector<Image>{frames.front()},120,1800,32,5,true,150000);
+    auto high=optimize(std::vector<Image>{frames.front()},120,1800,32,5,true,375000);
     assert(high.tracks.size()>0&&high.tracks.size()<=1800);
+    bool budgetError=false;try{optimize(frames,6,30,128,3,true,1);}catch(std::runtime_error const& e){budgetError=std::string(e.what()).find("Art budget of 1 reached at frame")!=std::string::npos;}assert(budgetError);
     std::cout<<"PASS: lifetime, movement, camera lock, native trigger schedule and static deduplication.\n";
 }

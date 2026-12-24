@@ -79,7 +79,10 @@ inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effo
                 if(std::abs(p.x-it->p.x)>1e-7||std::abs(p.y-it->p.y)>1e-7){t.moves.push_back({f,p.x,p.y});++plan.moved;}
                 t.end=f;++plan.reused;
             }else{
-                if(int(plan.tracks.size())>=totalLimit)throw std::runtime_error("Animation exceeds your total art budget. Increase Animation total art budget in Geode settings, or reduce FPS/detail.");
+                if(int(plan.tracks.size())>=totalLimit){
+                    auto estimated=static_cast<long long>(std::ceil(double(totalLimit)*plan.frames/(f+1)));
+                    throw std::runtime_error("Art budget of "+std::to_string(totalLimit)+" reached at frame "+std::to_string(f+1)+" / "+std::to_string(plan.frames)+". Rough full-clip estimate: "+std::to_string(estimated)+" decorations. Increase Animation total art budget in settings.");
+                }
                 id=plan.tracks.size();plan.tracks.push_back({p,f,f,z++,{}});
             }
             next.push_back({id,p});

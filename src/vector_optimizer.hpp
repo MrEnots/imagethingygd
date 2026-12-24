@@ -105,6 +105,17 @@ public:
         auto col=p.color;double after=double(ssq)-2.*(r*col.r+g*col.g+b*col.b)+double(n)*(col.r*col.r+col.g*col.g+col.b*col.b);
         return {double(prev)-after,p};
     }
+    // Score the existing color without recoloring: reused tracks must retain their color.
+    double fixedGain(Primitive const& p) const {
+        if(p.rx<.49||p.ry<.49||!inside(p,im))return -1;
+        D sums{};int64_t prev=0;
+        spans(p,im,[&](Span s){int l=s.y*stride+s.l,r=s.y*stride+s.r;for(int i=0;i<6;++i)sums[i]+=integral[r][i]-integral[l][i];prev+=rowError[r]-rowError[l];});
+        auto [r,g,b,n,ssq,count]=sums;
+        if(!n||n!=count)return -1;
+        auto c=p.color;
+        double after=double(ssq)-2.*(r*c.r+g*c.g+b*c.b)+double(n)*(c.r*c.r+c.g*c.g+c.b*c.b);
+        return double(prev)-after;
+    }
     Point focus(){
         double total=std::accumulate(rowLoss.begin(),rowLoss.end(),0.0);
         if(total<=0)return {im.w*.5,im.h*.5};
@@ -154,8 +165,8 @@ public:
         for(auto const& p:shapes)spans(p,im,[&](Span s){for(int x=s.l;x<s.r;++x)canvas[s.y*im.w+x]=p.color;});
         for(int y=0;y<im.h;++y)recalcRow(y);
     }
-    VecResult run(int budget,int effort,double goal){
-        VecResult out;out.loss=loss();
+    VecResult run(int budget,int effort,double goal,std::vector<Primitive> warm={},bool preserve=false){
+        VecResult out;out.shapes=std::move(warm);out.loss=loss();if(out.loss<=goal)return out;
         // Seed actual connected-color regions with their oriented bounding boxes.
         // This makes clean artwork converge in a few shapes, not hundreds of tiny dots.
         std::vector<Primitive> seeds;
@@ -197,7 +208,7 @@ public:
         if(seeds.size()>256)seeds.resize(256);
         // Whole-frame paint is a cheap base layer for opaque pictures.
         seeds.push_back({Kind::Rectangle,im.w*.5,im.h*.5,im.w*.5,im.h*.5,0});
-        for(int i=0;i<budget&&out.loss>goal;++i){
+        for(int i=int(out.shapes.size());i<budget&&out.loss>goal;++i){
             Eval best;auto consider=[&](Primitive p){auto e=evaluate(p);if(e.gain>best.gain)best=e;};
             for(auto const& s:seeds)consider(s);
             // Randomized search looks in high-error regions, scanning all primitive types.
@@ -210,7 +221,7 @@ public:
                 double step=std::max(.25,std::max(best.p.rx,best.p.ry)*(.4-.35*double(k)/std::max(1,effort/2)));
                 consider(mutate(best.p,step));
             }
-            paint(best.p);out.shapes.push_back(best.p);if(i<16||i%16==0)refit(out.shapes);out.loss=loss();
+            paint(best.p);out.shapes.push_back(best.p);if(!preserve&&(i<16||i%16==0))refit(out.shapes);out.loss=loss();
             // Seeds that have already been drawn no longer need consideration.
             if(i%8==0)seeds.erase(std::remove_if(seeds.begin(),seeds.end(),[&](Primitive const& s){return evaluate(s).gain<=0;}),seeds.end());
         }

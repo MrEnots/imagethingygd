@@ -1,0 +1,142 @@
+#pragma once
+#include "vector_optimizer.hpp"
+#include <functional>
+#include <unordered_map>
+#include <set>
+
+namespace art::animation {
+using vector::Primitive;
+using vector::Kind;
+struct Motion {int frame;double x,y;};
+struct Track {Primitive first;int begin=0,end=0,z=0;std::vector<Motion> moves;};
+struct Plan {
+    int w=0,h=0,fps=0,frames=0;
+    size_t naiveShapes=0,reused=0,moved=0;
+    double worstError=0,meanError=0;
+    std::vector<Track> tracks;
+};
+struct Active {size_t id;Primitive p;};
+inline std::vector<bool> visible(Image const& im,std::vector<Primitive>const& shapes){
+    std::vector<bool> keep(shapes.size());std::vector<uint8_t> covered(im.pixels.size());
+    for(int i=int(shapes.size())-1;i>=0;--i)vector::spans(shapes[i],im,[&](vector::Span s){
+        for(int x=s.l;x<s.r;++x){auto& c=covered[s.y*im.w+x];if(!c){keep[i]=true;c=1;}}
+    });
+    return keep;
+}
+inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effort,int target,bool ellipse,int totalLimit){
+    if(frames.empty()||fps<1||budget<1||budget>500||totalLimit<1)throw std::runtime_error("Invalid animation settings");
+    Plan plan;plan.w=frames[0].w;plan.h=frames[0].h;plan.fps=fps;plan.frames=int(frames.size());
+    std::vector<Active> active;
+    for(int f=0;f<plan.frames;++f){
+        auto const& im=frames[f];if(im.w!=plan.w||im.h!=plan.h||im.pixels.size()!=size_t(im.w)*im.h)throw std::runtime_error("Video dimensions changed");
+        double goal=std::pow(target/100.,2)*alphaLoss*im.w*im.h;
+        std::vector<Primitive> old;for(auto const& a:active)old.push_back(a.p);
+        double oldLoss=vector::renderLoss(im,old);
+        if(!old.empty()&&oldLoss<=goal){
+            for(auto const& a:active){plan.tracks[a.id].end=f;++plan.reused;}
+            plan.naiveShapes+=active.size();
+            double error=vector::rmsePercent(im,oldLoss);plan.meanError+=error;plan.worstError=std::max(plan.worstError,error);continue;
+        }
+        vector::VecResult result;
+        std::vector<size_t> warmIds;
+        if(!active.empty()){
+            vector::Search search(im,ellipse,false,0xA91F+unsigned(f));
+            std::vector<Primitive> warm;
+            for(auto const& a:active){
+                auto best=a.p;double gain=search.fixedGain(best),original=gain;
+                // Keep dimensions, angle and color. Nearby translation is cheaper than replacing a part.
+                for(int step:{1,3,6})for(auto [dx,dy]:std::array<std::pair<int,int>,8>{{{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}}}){
+                    auto q=a.p;q.x+=dx*step;q.y+=dy*step;double v=search.fixedGain(q);
+                    // Small motion has an extra trigger cost, so require a meaningful improvement.
+                    if(v>gain+std::max(300.,std::max(0.,original)*.015)){best=q;gain=v;}
+                }
+                if(gain<=0)continue;
+                search.paint(best);warm.push_back(best);warmIds.push_back(a.id);
+                if(int(warm.size())>=budget)break;
+            }
+            result=search.run(budget,effort,goal,std::move(warm),true);
+            // On a changed scene, allow a clean fit rather than keeping obsolete parts.
+            if(result.loss>goal*1.4 && int(result.shapes.size())>=budget){
+                auto fresh=vector::optimize(im,budget,effort,target,ellipse,false);
+                if(fresh.loss<result.loss*.82){result=std::move(fresh);warmIds.clear();}
+            }
+        }else result=vector::optimize(im,budget,effort,target,ellipse,false);
+        auto keep=visible(im,result.shapes);
+        int z=-999;
+        for(size_t i=0;i<warmIds.size();++i)if(keep[i])z=std::max(z,plan.tracks[warmIds[i]].z+1);
+        int newCount=0;for(size_t i=warmIds.size();i<keep.size();++i)if(keep[i])++newCount;
+        if(z+newCount>1000){ // Avoid exceeding the editor's conservative Z-order range.
+            result=vector::optimize(im,budget,effort,target,ellipse,false);warmIds.clear();keep=visible(im,result.shapes);z=-999;
+        }
+        std::vector<Active> next;
+        for(size_t i=0;i<result.shapes.size();++i){
+            if(!keep[i])continue;
+            auto p=result.shapes[i];size_t id;
+            if(i<warmIds.size()){
+                id=warmIds[i];auto& t=plan.tracks[id];auto it=std::find_if(active.begin(),active.end(),[&](Active const& a){return a.id==id;});
+                if(it==active.end())throw std::runtime_error("Invalid animation track");
+                if(std::abs(p.x-it->p.x)>1e-7||std::abs(p.y-it->p.y)>1e-7){t.moves.push_back({f,p.x,p.y});++plan.moved;}
+                t.end=f;++plan.reused;
+            }else{
+                if(int(plan.tracks.size())>=totalLimit)throw std::runtime_error("Animation exceeds total object budget. Reduce FPS, frame count or shapes per frame.");
+                id=plan.tracks.size();plan.tracks.push_back({p,f,f,z++,{}});
+            }
+            next.push_back({id,p});
+        }
+        active=std::move(next);plan.naiveShapes+=active.size();
+        std::vector<Primitive> rendered;for(auto const& a:active)rendered.push_back(a.p);
+        double error=vector::rmsePercent(im,vector::renderLoss(im,rendered));plan.meanError+=error;plan.worstError=std::max(plan.worstError,error);
+    }
+    plan.meanError/=plan.frames;return plan;
+}
+struct Export {std::string raw;size_t objects=0,triggers=0,groups=0;int kickoffGroup=0;};
+inline Export serialize(Plan const& plan,double width,int layer,std::function<int()> allocate){
+    if(plan.frames<=0||plan.w<=0||width<=0||plan.tracks.empty())throw std::runtime_error("No animation shapes");
+    Export out;std::ostringstream os;os.imbue(std::locale::classic());os<<std::fixed<<std::setprecision(6);
+    std::set<int> used;
+    auto group=[&](){int g=allocate();if(g<1||g>9999||!used.insert(g).second)throw std::runtime_error("Not enough free GD group IDs");++out.groups;return g;};
+    const int master=group(),start=group();out.kickoffGroup=start;
+    std::map<std::pair<int,int>,int> life;
+    std::map<int,int> events;
+    std::vector<int> motionGroups(plan.tracks.size(),0);
+    auto event=[&](int f){if(f==0)return start;auto it=events.find(f);if(it!=events.end())return it->second;int g=group();events.emplace(f,g);return g;};
+    for(size_t i=0;i<plan.tracks.size();++i){auto const& t=plan.tracks[i];auto k=std::pair{t.begin,t.end};if(!life.contains(k))life[k]=group();if(!t.moves.empty())motionGroups[i]=group();}
+    double u=width*30/plan.w,centerX=240.,centerY=0.;
+    for(size_t i=0;i<plan.tracks.size();++i){
+        auto const& t=plan.tracks[i];auto const& p=t.first;
+        const int id=p.kind==Kind::Ellipse?497:3092;const double base=id==497?50.:1.;
+        auto [h,s,v]=hsv(p.color);
+        os<<"1,"<<id<<",2,"<<centerX+(p.x-plan.w*.5)*u<<",3,"<<centerY+(plan.h*.5-p.y)*u<<",6,"<<p.angle*180/std::numbers::pi
+          <<",20,"<<layer<<",21,1010,22,1010,24,5,25,"<<t.z<<",41,1,42,1,43,"<<h<<"a"<<s<<"a"<<v<<"a1a1,44,"<<h<<"a"<<s<<"a"<<v<<"a1a1,64,1,67,1,121,1,128,"<<2*p.rx*u/base<<",129,"<<2*p.ry*u/base
+          <<",57,"<<master<<"."<<life.at({t.begin,t.end});
+        if(motionGroups[i])os<<"."<<motionGroups[i];os<<";";++out.objects;
+    }
+    // One ordinary spawn trigger starts a timeline. All other triggers are spawn-only.
+    auto trigger=[&](int id,int belonging){
+        size_t n=out.triggers++;double x=belonging?35.+double(n%32)*15:0.;double y=belonging?-plan.h*u*.5-45.-double(n/32)*15:0.;
+        os<<"1,"<<id<<",2,"<<x<<",3,"<<y<<",20,"<<layer;
+        if(belonging)os<<",57,"<<belonging<<",62,1";
+    };
+    auto spawn=[&](int belonging,int target,double delay){trigger(1268,belonging);os<<",51,"<<target<<",63,"<<delay<<";";};
+    auto alpha=[&](int belonging,int target,bool on){trigger(1007,belonging);os<<",51,"<<target<<",10,0,35,"<<int(on)<<";";};
+    spawn(0,start,0);
+    // Camera lock includes invisible parts so that future frames appear in the correct space.
+    trigger(901,start);os<<",51,"<<master<<",10,"<<double(plan.frames)/plan.fps+.1<<",141,1,142,1,143,1,144,1;";
+    for(auto const& [interval,g]:life){
+        auto [first,last]=interval;
+        if(first>0){alpha(start,g,false);alpha(event(first),g,true);}
+        alpha(event(last+1),g,false);
+    }
+    for(size_t i=0;i<plan.tracks.size();++i){
+        auto const& t=plan.tracks[i];int g=motionGroups[i];int prevX=0,prevY=0;
+        for(auto const& m:t.moves){
+            int x=int(std::lround((m.x-t.first.x)*u)),y=int(std::lround((t.first.y-m.y)*u));
+            if(x==prevX&&y==prevY)continue;
+            trigger(901,event(m.frame));os<<",51,"<<g<<",10,0,393,1,28,"<<x-prevX<<",29,"<<y-prevY<<";";
+            prevX=x;prevY=y;
+        }
+    }
+    for(auto [frame,g]:events)spawn(start,g,double(frame)/plan.fps);
+    out.raw=os.str();return out;
+}
+}

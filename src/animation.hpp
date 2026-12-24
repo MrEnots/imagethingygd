@@ -23,11 +23,12 @@ inline std::vector<bool> visible(Image const& im,std::vector<Primitive>const& sh
     });
     return keep;
 }
-inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effort,int target,bool ellipse,int totalLimit){
+inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effort,int target,bool ellipse,int totalLimit,std::function<void(int,int)> progress={}){
     if(frames.empty()||fps<1||budget<1||budget>500||totalLimit<1)throw std::runtime_error("Invalid animation settings");
     Plan plan;plan.w=frames[0].w;plan.h=frames[0].h;plan.fps=fps;plan.frames=int(frames.size());
     std::vector<Active> active;
     for(int f=0;f<plan.frames;++f){
+        if(progress)progress(f,plan.frames);
         auto const& im=frames[f];if(im.w!=plan.w||im.h!=plan.h||im.pixels.size()!=size_t(im.w)*im.h)throw std::runtime_error("Video dimensions changed");
         double goal=std::pow(target/100.,2)*alphaLoss*im.w*im.h;
         std::vector<Primitive> old;for(auto const& a:active)old.push_back(a.p);
@@ -87,7 +88,7 @@ inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effo
         std::vector<Primitive> rendered;for(auto const& a:active)rendered.push_back(a.p);
         double error=vector::rmsePercent(im,vector::renderLoss(im,rendered));plan.meanError+=error;plan.worstError=std::max(plan.worstError,error);
     }
-    plan.meanError/=plan.frames;return plan;
+    plan.meanError/=plan.frames;if(progress)progress(plan.frames,plan.frames);return plan;
 }
 struct Export {std::string raw;size_t objects=0,triggers=0,groups=0;int kickoffGroup=0;};
 inline Export serialize(Plan const& plan,double width,int layer,std::function<int()> allocate){

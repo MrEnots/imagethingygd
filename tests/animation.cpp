@@ -10,7 +10,7 @@ int main(){
         art::vector::spans(ball,im,[&](art::vector::Span s){for(int x=s.l;x<s.r;++x)im.pixels[s.y*im.w+x]=ball.color;});
         frames.push_back(im);
     }
-    auto p=optimize(frames,6,30,128,3,true,200);
+    int updates=0;auto p=optimize(frames,6,30,128,3,true,200,[&](int done,int total){assert(done<=total&&total==6);++updates;});assert(updates==7);
     std::cout<<"Tracks="<<p.tracks.size()<<" independent shape instances="<<p.naiveShapes<<" reused="<<p.reused<<" moved="<<p.moved<<" mean error="<<p.meanError<<"%\n";
     assert(p.tracks.size()<p.naiveShapes&&p.reused>0&&p.moved>0&&p.meanError<5);
     // Simulate the visible parts in each frame and verify track lifetime, position and order.
@@ -31,5 +31,6 @@ int main(){
     auto still=optimize(std::vector<Image>(12,frames.front()),6,30,128,3,true,200);
     assert(still.tracks.size()*12==still.naiveShapes&&still.moved==0);
     std::cout<<"Static clip: "<<still.tracks.size()<<" objects instead of "<<still.naiveShapes<<"\n";
+    bool cancelled=false;try{optimize(frames,6,30,128,3,true,200,[](int done,int){if(done==1)throw std::runtime_error("cancel");});}catch(std::runtime_error const& e){cancelled=std::string(e.what())=="cancel";}assert(cancelled);
     std::cout<<"PASS: lifetime, movement, camera lock, native trigger schedule and static deduplication.\n";
 }

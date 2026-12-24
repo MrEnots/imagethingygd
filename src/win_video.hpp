@@ -5,6 +5,7 @@
 #include <mfreadwrite.h>
 #include <mferror.h>
 #include <cstring>
+#include <functional>
 
 namespace art {
 struct VideoClip {std::vector<Image> frames;bool limited=false;double sourceSeconds=0;};
@@ -50,7 +51,7 @@ inline Image readVideoSample(IMFSample* sample,UINT w,UINT h,LONG stride,int det
         auto im=resizeVideoRGB(pixels,stride,w,h,detail);buffer->Unlock();return im;
     }catch(...){buffer->Unlock();throw;}
 }
-inline VideoClip readVideo(std::filesystem::path const& path,int detail,int fps,int maxFrames){
+inline VideoClip readVideo(std::filesystem::path const& path,int detail,int fps,int maxFrames,std::function<void(int,int)> progress={}){
     if(detail<16||detail>256||fps<1||fps>30||maxFrames<1||maxFrames>600)throw std::runtime_error("Invalid video settings");
     COMScope com;MFSession mf;
     ComPtr<IMFAttributes> attrs;require(MFCreateAttributes(&attrs,2),"Could not create video decoder settings");
@@ -72,9 +73,16 @@ inline VideoClip readVideo(std::filesystem::path const& path,int detail,int fps,
     PROPVARIANT dur;PropVariantInit(&dur);
     if(SUCCEEDED(reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE,MF_PD_DURATION,&dur))&&dur.vt==VT_UI8)out.sourceSeconds=double(dur.uhVal.QuadPart)/10000000.;
     PropVariantClear(&dur);
-    std::optional<Image> last;LONGLONG origin=0,lastTs=0;bool started=false;
+    ComPtr<IMFSample> lastSample;std::optional<Image> lastImage;
+    LONGLONG origin=0,lastTs=0;bool started=false;
     auto timestamp=[&](){return LONGLONG(std::llround(double(out.frames.size())*10000000./fps));};
+    auto notify=[&](){if(progress)progress(int(out.frames.size()),maxFrames);};
+    auto appendLast=[&](){
+        if(!lastImage)lastImage=readVideoSample(lastSample.Get(),w,h,stride,detail);
+        out.frames.push_back(*lastImage);notify();
+    };
     while(int(out.frames.size())<maxFrames){
+        notify(); // also check cancellation while skipping unused source frames
         DWORD flags=0;LONGLONG ts=0;ComPtr<IMFSample> sample;
         require(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM,0,nullptr,&flags,&ts,&sample),"Could not decode video frame");
         if(flags&MF_SOURCE_READERF_ERROR)throw std::runtime_error("Video decode failed");
@@ -83,16 +91,15 @@ inline VideoClip readVideo(std::filesystem::path const& path,int detail,int fps,
         if(!sample)continue;
         if(!started){origin=ts;started=true;}
         ts=std::max<LONGLONG>(0,ts-origin);lastTs=ts;
-        auto current=readVideoSample(sample.Get(),w,h,stride,detail);
-        while(last && timestamp()<ts && int(out.frames.size())<maxFrames)out.frames.push_back(*last);
-        if(timestamp()<=ts && int(out.frames.size())<maxFrames)out.frames.push_back(current);
-        last=std::move(current);
+        while(lastSample&&timestamp()<ts&&int(out.frames.size())<maxFrames)appendLast();
+        // Decode only selected samples, not all high-FPS source frames.
+        lastSample=std::move(sample);lastImage.reset();
+        if(timestamp()<=ts&&int(out.frames.size())<maxFrames)appendLast();
     }
     if(int(out.frames.size())>=maxFrames)out.limited=out.sourceSeconds<=0||out.sourceSeconds>double(maxFrames)/fps+.0001;
-    if(int(out.frames.size())<maxFrames&&last){
-        // Hold the last decoded image through the end of its presentation interval.
+    if(int(out.frames.size())<maxFrames&&lastSample){
         double end=out.sourceSeconds>0?out.sourceSeconds:double(lastTs)/10000000.+1./fps;
-        while(timestamp()<end*10000000.&&int(out.frames.size())<maxFrames)out.frames.push_back(*last);
+        while(timestamp()<end*10000000.&&int(out.frames.size())<maxFrames)appendLast();
         out.limited=int(out.frames.size())>=maxFrames&&end>double(maxFrames)/fps+.0001;
     }
     if(out.frames.empty())throw std::runtime_error("No video frames decoded");

@@ -1,5 +1,6 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/EditorUI.hpp>
+#include <Geode/ui/Popup.hpp>
 #include "win_image.hpp"
 #include "vector_optimizer.hpp"
 #include "animation.hpp"
@@ -9,9 +10,24 @@
 #include <memory>
 #include <unordered_set>
 using namespace geode::prelude;
-static std::atomic_bool animationBusy{false};
+// The active job pointer is only read/written on the game thread.
+// Worker thread progress is communicated via atomics, never by opening Windows dialogs.
+enum class AnimStage { Picking, Decoding, Optimizing, Preparing, Review, Placing };
+struct AnimationJob {
+    LevelEditorLayer* editor=nullptr;
+    std::atomic<AnimStage> stage{AnimStage::Picking};
+    std::atomic<int> done{0},total{0};
+    std::atomic_bool cancelled{false};
+};
+static std::shared_ptr<AnimationJob> activeAnimation;
+struct AnimationCancelled : std::exception {};
 
 class $modify(ArtImporterUI, EditorUI) {
+    struct Fields {
+        CCMenuItemSpriteExtra* animationButton=nullptr;
+        CCMenuItemSpriteExtra* cancelButton=nullptr;
+        CCLabelBMFont* status=nullptr;
+    };
     bool init(LevelEditorLayer* layer) {
         if (!EditorUI::init(layer)) return false;
         auto menu=CCMenu::create();
@@ -30,7 +46,24 @@ class $modify(ArtImporterUI, EditorUI) {
         animButton->setID("animation-import-button"_spr);
         animButton->setPosition({64.f,0.f});
         menu->addChild(animButton);
+        m_fields->animationButton=animButton;
+        auto status=CCLabelBMFont::create("","bigFont.fnt");
+        status->setScale(.35f);
+        status->setPosition({size.width*.5f+25.f,size.height-57.f});
+        status->setVisible(false);
+        this->addChild(status,101);
+        m_fields->status=status;
+        auto cancelSprite=ButtonSprite::create("Cancel");
+        cancelSprite->setScale(.45f);
+        auto cancel=CCMenuItemSpriteExtra::create(cancelSprite,this,menu_selector(ArtImporterUI::onCancelAnimation));
+        cancel->setID("animation-cancel-button"_spr);
+        cancel->setPosition({154.f,-23.f});
+        cancel->setVisible(false);
+        menu->addChild(cancel);
+        m_fields->cancelButton=cancel;
         this->addChild(menu,100);
+        this->schedule(schedule_selector(ArtImporterUI::updateAnimationProgress),.15f);
+        updateAnimationProgress(0.f);
         return true;
     }
     void onArt(CCObject*) {
@@ -89,14 +122,124 @@ class $modify(ArtImporterUI, EditorUI) {
             MessageBoxA(owner,e.what(),"GD Art Importer",MB_OK|MB_ICONERROR);
         }
     }
-    void onAnimation(CCObject*) {
-        HWND owner=GetActiveWindow();if(!owner)owner=GetForegroundWindow();
-        if(animationBusy.load()) {
-            MessageBoxW(owner,L"An animation is already being processed.",L"GD Art Importer",MB_OK|MB_ICONINFORMATION);return;
+    void updateAnimationProgress(float) {
+        auto job=activeAnimation;
+        // A review popup belongs to its original level; don't keep a stale job after switching levels.
+        if(job&&job->editor!=m_editorLayer&&job->stage.load()==AnimStage::Review){
+            job->cancelled.store(true);activeAnimation.reset();job.reset();
         }
-        if(!m_editorLayer)return;
-        try {
-            auto path=art::pickVideo(owner);if(!path)return;
+        bool busy=bool(job);
+        if(m_fields->animationButton)m_fields->animationButton->setEnabled(!busy);
+        if(m_fields->status)m_fields->status->setVisible(busy);
+        if(!busy){
+            if(m_fields->cancelButton)m_fields->cancelButton->setVisible(false);
+            return;
+        }
+        auto stage=job->stage.load();
+        auto cancelled=job->cancelled.load();
+        bool canCancel=stage==AnimStage::Decoding||stage==AnimStage::Optimizing||stage==AnimStage::Review||stage==AnimStage::Preparing;
+        if(m_fields->cancelButton){
+            m_fields->cancelButton->setVisible(canCancel&&!cancelled);
+            m_fields->cancelButton->setEnabled(canCancel&&!cancelled);
+        }
+        std::string status;
+        if(cancelled)status="Cancelling...";
+        else switch(stage){
+            case AnimStage::Picking:status="Choose MP4...";break;
+            case AnimStage::Decoding:status="Decoding: "+std::to_string(job->done.load())+" / up to "+std::to_string(job->total.load());break;
+            case AnimStage::Optimizing:status="Optimizing frame "+std::to_string(job->done.load())+" / "+std::to_string(job->total.load());break;
+            case AnimStage::Preparing:status="Preparing triggers...";break;
+            case AnimStage::Review:status="Ready to import";break;
+            case AnimStage::Placing:status="Building animation...";break;
+        }
+        if(m_fields->status)m_fields->status->setString(status.c_str());
+    }
+    void onCancelAnimation(CCObject*) {
+        if(auto job=activeAnimation){
+            job->cancelled.store(true);
+            if(job->stage.load()==AnimStage::Review)activeAnimation.reset();
+            updateAnimationProgress(0.f);
+        }
+    }
+    void finishAnimation(std::shared_ptr<AnimationJob> const& job) {
+        if(activeAnimation==job)activeAnimation.reset();
+        if(LevelEditorLayer::get()==m_editorLayer)updateAnimationProgress(0.f);
+    }
+    void animationError(std::string message) {
+        FLAlertLayer::create("Import Animation",std::move(message),"OK")->show();
+    }
+    void pasteAnimation(art::animation::Export const& data) {
+        auto objects=this->pasteObjects(data.raw,false,false);
+        if(!objects||!objects->count())throw std::runtime_error("The editor rejected the animation object string.");
+        auto size=CCDirector::sharedDirector()->getWinSize();
+        if(m_editorLayer&&m_editorLayer->m_objectLayer){
+            auto center=m_editorLayer->m_objectLayer->convertToNodeSpace({size.width*.5f,size.height*.55f});
+            GameObject* kickoff=nullptr;
+            for(unsigned i=0;i<objects->count();++i){
+                auto object=static_cast<GameObject*>(objects->objectAtIndex(i));
+                if(object->m_objectID==1268){
+                    auto trigger=static_cast<EffectGameObject*>(object);
+                    if(!trigger->m_isSpawnTriggered&&trigger->m_targetGroupID==data.kickoffGroup){kickoff=object;break;}
+                }
+            }
+            if(kickoff){
+                auto startPos=kickoff->getPosition();
+                CCPoint delta={std::max(30.f,center.x-240.f)-startPos.x,center.y-startPos.y};
+                for(unsigned i=0;i<objects->count();++i)this->moveObject(static_cast<GameObject*>(objects->objectAtIndex(i)),delta);
+            }else this->repositionObjectsToCenter(objects,center,true);
+        }
+        this->updateButtons();
+        if(objects->count()!=data.objects+data.triggers)throw std::runtime_error("Some animation objects could not be pasted. Undo the import and reduce the object budget.");
+        log::info("Imported {} art objects and {} native animation triggers",data.objects,data.triggers);
+    }
+    void reviewAnimation(std::shared_ptr<AnimationJob> job,std::shared_ptr<ArtImporterUI> hold,
+        std::shared_ptr<art::animation::Plan> plan,int width,int layer,bool limited) {
+        if(activeAnimation!=job||job->cancelled.load()||LevelEditorLayer::get()!=job->editor){
+            finishAnimation(job);return;
+        }
+        try{
+            job->stage.store(AnimStage::Preparing);updateAnimationProgress(0.f);
+            std::unordered_set<int> reserved;
+            auto data=std::make_shared<art::animation::Export>(art::animation::serialize(*plan,width,layer,[&](){
+                int group=job->editor->getNextFreeGroupID(reserved);
+                reserved.insert(group);return group;
+            }));
+            if(data->objects+data->triggers>20000)throw std::runtime_error("Animation is too large. Reduce frame count, FPS or shapes per frame.");
+            std::ostringstream report;
+            report<<plan->frames<<" frames at "<<plan->fps<<" FPS ("<<std::fixed<<std::setprecision(2)<<double(plan->frames)/plan->fps<<"s).\n"
+                <<data->objects<<" art objects, "<<data->triggers<<" triggers, "<<data->groups<<" groups.\n"
+                <<plan->reused<<" retained, "<<plan->moved<<" moved shape instances.\n"
+                <<"Mean error: "<<std::setprecision(1)<<plan->meanError<<"% (worst "<<plan->worstError<<"%).\n";
+            if(limited)report<<"Frame limit reached. Only the beginning of the video is included.\n";
+            report<<"Starts at the normal Spawn trigger and follows the camera. Save first.";
+            job->stage.store(AnimStage::Review);updateAnimationProgress(0.f);
+            auto popup=geode::createQuickPopup("Build animation?",report.str(),"Cancel","Build",
+                [job,hold,data](FLAlertLayer*,bool build){
+                    if(activeAnimation!=job||job->cancelled.load()||LevelEditorLayer::get()!=job->editor){hold->finishAnimation(job);return;}
+                    if(!build){hold->finishAnimation(job);return;}
+                    job->stage.store(AnimStage::Placing);hold->updateAnimationProgress(0.f);
+                    // Wait for the native popup to close before altering the editor.
+                    Loader::get()->queueInMainThread([job,hold,data](){
+                        try{
+                            if(activeAnimation==job&&!job->cancelled.load()&&LevelEditorLayer::get()==job->editor)
+                                hold->pasteAnimation(*data);
+                            hold->finishAnimation(job);
+                        }catch(std::exception const& e){hold->finishAnimation(job);hold->animationError(e.what());}
+                    });
+                },false);
+            if(!popup)throw std::runtime_error("Could not open animation confirmation.");
+            popup->show();
+        }catch(std::exception const& e){finishAnimation(job);animationError(e.what());}
+    }
+    void onAnimation(CCObject*) {
+        // Ignore duplicate touch/keyboard events. Never open a modal "busy" popup.
+        if(activeAnimation||!m_editorLayer)return;
+        auto job=std::make_shared<AnimationJob>();job->editor=m_editorLayer;
+        activeAnimation=job;updateAnimationProgress(0.f);
+        HWND owner=GetActiveWindow();if(!owner)owner=GetForegroundWindow();
+        try{
+            auto path=art::pickVideo(owner);
+            if(!path){finishAnimation(job);return;}
             auto mod=Mod::get();
             auto setting=[&](char const* name){return int(mod->getSettingValue<int64_t>(name));};
             int fps=setting("animation-fps"),maxFrames=setting("animation-frames");
@@ -106,78 +249,36 @@ class $modify(ArtImporterUI, EditorUI) {
             auto toolbox=ObjectToolbox::sharedState();
             auto frame=toolbox?toolbox->intKeyToFrame(497):nullptr;
             bool ellipse=mod->getSettingValue<bool>("allow-ellipse")&&frame&&std::string(frame)=="d_circle_02_001.png";
-            std::wostringstream question;
-            question<<L"Extract up to "<<maxFrames<<L" frames at "<<fps<<L" FPS?\n\n"
-                <<L"The video is decoded locally, without audio. The optimizer will reuse/move similar parts and generate native Geometry Dash triggers.\n\n"
-                <<L"Processing runs in the background. Stay in this level and save before importing. The editor will ask before adding any objects.";
-            if(MessageBoxW(owner,question.str().c_str(),L"Import Animation",MB_OKCANCEL|MB_ICONQUESTION)!=IDOK)return;
-            if(animationBusy.exchange(true))return;
-            auto originalLayer=m_editorLayer;
             this->retain();
-            try{
-                std::thread([this,owner,originalLayer,path=*path,fps,maxFrames,detail,budget,total,target,effort,width,layer,ellipse](){
-                    try{
-                        auto video=art::readVideo(path,detail,fps,maxFrames);
-                        auto plan=std::make_shared<art::animation::Plan>(art::animation::optimize(video.frames,fps,budget,effort,target,ellipse,total));
-                        bool limited=video.limited;
-                        Loader::get()->queueInMainThread([this,owner,originalLayer,plan,width,layer,limited](){
-                            try{
-                                if(LevelEditorLayer::get()!=originalLayer) {
-                                    MessageBoxW(owner,L"The original editor was closed. No objects were added.",L"Import Animation",MB_OK|MB_ICONINFORMATION);
-                                }else{
-                                    std::unordered_set<int> reserved;
-                                    auto data=art::animation::serialize(*plan,width,layer,[&](){
-                                        int group=originalLayer->getNextFreeGroupID(reserved);
-                                        reserved.insert(group);return group;
-                                    });
-                                    if(data.objects+data.triggers>20000)throw std::runtime_error("Animation is too large. Reduce frame count, FPS or shapes per frame.");
-                                    std::wostringstream report;
-                                    report<<L"Build animation?\n\n"
-                                        <<plan->frames<<L" frames at "<<plan->fps<<L" FPS ("<<std::fixed<<std::setprecision(2)<<double(plan->frames)/plan->fps<<L" seconds)\n"
-                                        <<data.objects<<L" unique art objects, "<<data.triggers<<L" triggers, "<<data.groups<<L" groups\n"
-                                        <<plan->reused<<L" retained shape instances, "<<plan->moved<<L" moved shape instances\n"
-                                        <<L"Estimated mean image error: "<<std::setprecision(1)<<plan->meanError<<L"% (worst "<<plan->worstError<<L"%)\n";
-                                    if(limited)report<<L"Only the initial portion of this video is included. Raise the frame limit for a longer clip.\n";
-                                    report<<L"\nThe animation starts at the single normal Spawn trigger and follows the camera. The final frame is hidden at the end. Move the whole imported selection together. Save first.";
-                                    if(MessageBoxW(owner,report.str().c_str(),L"Import Animation",MB_OKCANCEL|MB_ICONQUESTION)==IDOK){
-                                        auto objects=this->pasteObjects(data.raw,false,false);
-                                        if(!objects||!objects->count())throw std::runtime_error("The editor rejected the animation object string.");
-                                        auto size=CCDirector::sharedDirector()->getWinSize();
-                                        if(m_editorLayer&&m_editorLayer->m_objectLayer){
-                                            auto center=m_editorLayer->m_objectLayer->convertToNodeSpace({size.width*.5f,size.height*.55f});
-                                            // Place the art (rather than the possibly tall trigger bank) at the editor camera.
-                                            GameObject* kickoff=nullptr;
-                                            for(unsigned i=0;i<objects->count();++i){
-                                                auto object=static_cast<GameObject*>(objects->objectAtIndex(i));
-                                                if(object->m_objectID==1268){
-                                                    auto trigger=static_cast<EffectGameObject*>(object);
-                                                    if(!trigger->m_isSpawnTriggered&&trigger->m_targetGroupID==data.kickoffGroup){kickoff=object;break;}
-                                                }
-                                            }
-                                            if(kickoff){
-                                                auto startPos=kickoff->getPosition();
-                                                CCPoint delta={std::max(30.f,center.x-240.f)-startPos.x,center.y-startPos.y};
-                                                for(unsigned i=0;i<objects->count();++i)this->moveObject(static_cast<GameObject*>(objects->objectAtIndex(i)),delta);
-                                            }else this->repositionObjectsToCenter(objects,center,true);
-                                        }
-                                        this->updateButtons();
-                                        if(objects->count()!=data.objects+data.triggers)
-                                            MessageBoxW(owner,L"Some animation objects could not be pasted. Undo the import and reduce the object budget.",L"Import Animation",MB_OK|MB_ICONWARNING);
-                                        else log::info("Imported {} art objects and {} native animation triggers",data.objects,data.triggers);
-                                    }
-                                }
-                            }catch(std::exception const& e){MessageBoxA(owner,e.what(),"Import Animation",MB_OK|MB_ICONERROR);}
-                            animationBusy.store(false);this->release();
-                        });
-                    }catch(std::exception const& e){
-                        std::string error=e.what();
-                        Loader::get()->queueInMainThread([this,owner,error=std::move(error)](){
-                            MessageBoxA(owner,error.c_str(),"Import Animation",MB_OK|MB_ICONERROR);
-                            animationBusy.store(false);this->release();
-                        });
-                    }
-                }).detach();
-            }catch(...){animationBusy.store(false);this->release();throw;}
-        }catch(std::exception const& e){MessageBoxA(owner,e.what(),"Import Animation",MB_OK|MB_ICONERROR);}
+            // Copies of the shared holder are thread-safe; the final release is on the queued game-thread completion.
+            auto hold=std::shared_ptr<ArtImporterUI>(this,[](ArtImporterUI* ui){ui->release();});
+            job->total.store(maxFrames);job->stage.store(AnimStage::Decoding);updateAnimationProgress(0.f);
+            log::info("Animation import started: {} FPS, up to {} frames",fps,maxFrames);
+            std::thread([hold,job,path=*path,fps,maxFrames,detail,budget,total,target,effort,width,layer,ellipse]() mutable {
+                try{
+                    auto progress=[&](int done,int count){
+                        if(job->cancelled.load())throw AnimationCancelled{};
+                        job->done.store(done);job->total.store(count);
+                    };
+                    auto video=art::readVideo(path,detail,fps,maxFrames,progress);
+                    progress(0,int(video.frames.size()));job->stage.store(AnimStage::Optimizing);
+                    auto plan=std::make_shared<art::animation::Plan>(art::animation::optimize(video.frames,fps,budget,effort,target,ellipse,total,progress));
+                    job->stage.store(AnimStage::Preparing);
+                    bool limited=video.limited;
+                    Loader::get()->queueInMainThread([hold=std::move(hold),job,plan,width,layer,limited](){
+                        hold->reviewAnimation(job,hold,plan,width,layer,limited);
+                    });
+                }catch(AnimationCancelled const&){
+                    Loader::get()->queueInMainThread([hold=std::move(hold),job](){hold->finishAnimation(job);});
+                }catch(std::exception const& e){
+                    std::string error=e.what();
+                    Loader::get()->queueInMainThread([hold=std::move(hold),job,error=std::move(error)](){
+                        bool show=activeAnimation==job&&!job->cancelled.load()&&LevelEditorLayer::get()==job->editor;
+                        hold->finishAnimation(job);
+                        if(show)hold->animationError(error);
+                    });
+                }
+            }).detach();
+        }catch(std::exception const& e){finishAnimation(job);animationError(e.what());}
     }
 };

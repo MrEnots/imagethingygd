@@ -86,7 +86,20 @@ inline VideoClip readVideo(std::filesystem::path const& path,int detail,int fps,
         DWORD flags=0;LONGLONG ts=0;ComPtr<IMFSample> sample;
         require(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM,0,nullptr,&flags,&ts,&sample),"Could not decode video frame");
         if(flags&MF_SOURCE_READERF_ERROR)throw std::runtime_error("Video decode failed");
-        if(flags&MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)throw std::runtime_error("Video changed format; convert to a fixed-resolution MP4");
+        if(flags&MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED){
+            // Media Foundation may report a type change when only ancillary metadata changes.
+            // Verify actual dimensions and RGB output rather than rejecting every notification.
+            ComPtr<IMFMediaType> updated;
+            require(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,&updated),"Could not inspect updated video format");
+            UINT newW=0,newH=0;GUID subtype{};
+            require(MFGetAttributeSize(updated.Get(),MF_MT_FRAME_SIZE,&newW,&newH),"Could not inspect updated dimensions");
+            require(updated->GetGUID(MF_MT_SUBTYPE,&subtype),"Could not inspect updated video subtype");
+            if(newW!=w||newH!=h||subtype!=MFVideoFormat_RGB32)
+                throw std::runtime_error("Video changed resolution or pixel format; convert to a fixed-resolution MP4");
+            UINT32 newStride=0;
+            if(SUCCEEDED(updated->GetUINT32(MF_MT_DEFAULT_STRIDE,&newStride)))stride=LONG(newStride);
+            else require(MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1,w,&stride),"Could not inspect updated video stride");
+        }
         if(flags&MF_SOURCE_READERF_ENDOFSTREAM)break;
         if(!sample)continue;
         if(!started){origin=ts;started=true;}

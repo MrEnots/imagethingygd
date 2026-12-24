@@ -14,7 +14,7 @@ Download the Windows build artifact from a successful GitHub Actions run. Extrac
 
 ## Import Animation (MP4)
 
-- Click **Import Animation** beside Import Art in the level editor and select an MP4. Windows Media Foundation decodes video frames locally; audio is not imported.
+- Click **Import Animation** beside Import Art in the level editor and select an MP4. Windows Media Foundation decodes video frames locally; audio is not imported. Harmless decoder media-type notifications are accepted if the RGB format and dimensions are unchanged.
 - Configure Animation FPS, frame limit, detail, shapes per frame, total art budget, error and search effort in Geode settings. Defaults: 8 FPS, up to 60 frames (7.5 seconds), 96-pixel working detail, 100 shapes per frame.
 - After selecting the MP4, the worker searches in the background. The Import Animation button is disabled during processing; an in-editor progress label shows decoding and optimization, and Cancel requests cancellation between frames. Stay in the original editor; a native GD popup shows a confirmation with object/group/trigger counts, duration, retained and moved parts, and estimated error. No level changes happen before confirmation.
 - A temporally aware solver retains previous shapes when they still fit, translates similar shapes without changing their dimensions/color, and adds new shapes only as necessary. Common visibility intervals share group IDs. Unique artwork and native GD triggers are placed in one selection; unused group IDs are allocated automatically.

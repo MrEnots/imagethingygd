@@ -3,7 +3,7 @@
   "gd": {"win":"2.2091"},
   "id":"enots.gdartimporter",
   "name":"GD Art Importer",
-  "version":"v1.2.1",
+  "version":"v1.2.2",
   "developer":"Enots",
   "description":"Import images and MP4 video as optimized Geometry Dash art, using native animation triggers.",
   "settings":{

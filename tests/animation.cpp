@@ -32,5 +32,16 @@ int main(){
     assert(still.tracks.size()*12==still.naiveShapes&&still.moved==0);
     std::cout<<"Static clip: "<<still.tracks.size()<<" objects instead of "<<still.naiveShapes<<"\n";
     bool cancelled=false;try{optimize(frames,6,30,128,3,true,200,[](int done,int){if(done==1)throw std::runtime_error("cancel");});}catch(std::runtime_error const& e){cancelled=std::string(e.what())=="cancel";}assert(cancelled);
+    // Large exports should no longer be stopped by the old hard-coded 20k cap.
+    Plan big;big.w=64;big.h=48;big.fps=120;big.frames=2;
+    for(int i=0;i<25000;++i){
+        Primitive shape{Kind::Rectangle,10.+i%20,10.+(i/20)%20,1,1,0,{50,60,70,255}};
+        big.tracks.push_back({shape,0,1,i%1800-999,{{1,shape.x+1,shape.y}}});
+    }
+    int id=0;auto bigEx=serialize(big,20,0,[&](){return ++id;});
+    assert(bigEx.objects==25000&&bigEx.groups==6&&bigEx.triggers==6);
+    std::cout<<"Large export: "<<bigEx.objects<<" parts, "<<bigEx.triggers<<" triggers, "<<bigEx.groups<<" shared groups.\n";
+    auto high=optimize(std::vector<Image>{frames.front()},120,1800,32,5,true,150000);
+    assert(high.tracks.size()>0&&high.tracks.size()<=1800);
     std::cout<<"PASS: lifetime, movement, camera lock, native trigger schedule and static deduplication.\n";
 }

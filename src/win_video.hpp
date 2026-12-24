@@ -52,7 +52,7 @@ inline Image readVideoSample(IMFSample* sample,UINT w,UINT h,LONG stride,int det
     }catch(...){buffer->Unlock();throw;}
 }
 inline VideoClip readVideo(std::filesystem::path const& path,int detail,int fps,int maxFrames,std::function<void(int,int)> progress={}){
-    if(detail<16||detail>256||fps<1||fps>30||maxFrames<1||maxFrames>600)throw std::runtime_error("Invalid video settings");
+    if(detail<16||detail>512||fps<1||fps>120||maxFrames<1||maxFrames>6000)throw std::runtime_error("Invalid video settings");
     COMScope com;MFSession mf;
     ComPtr<IMFAttributes> attrs;require(MFCreateAttributes(&attrs,2),"Could not create video decoder settings");
     require(attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,TRUE),"Could not enable video decoding");

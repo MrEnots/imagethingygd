@@ -204,13 +204,16 @@ class $modify(ArtImporterUI, EditorUI) {
                 int group=job->editor->getNextFreeGroupID(reserved);
                 reserved.insert(group);return group;
             }));
-            if(data->objects+data->triggers>20000)throw std::runtime_error("Animation is too large. Reduce frame count, FPS or shapes per frame.");
+            size_t overall=data->objects+data->triggers;
+            size_t cap=size_t(Mod::get()->getSettingValue<int64_t>("animation-all-objects"));
+            if(overall>cap)throw std::runtime_error("Animation needs "+std::to_string(overall)+" total objects, exceeding your configured limit of "+std::to_string(cap)+". Increase Animation total object limit in Geode settings.");
             std::ostringstream report;
             report<<plan->frames<<" frames at "<<plan->fps<<" FPS ("<<std::fixed<<std::setprecision(2)<<double(plan->frames)/plan->fps<<"s).\n"
                 <<data->objects<<" art objects, "<<data->triggers<<" triggers, "<<data->groups<<" groups.\n"
                 <<plan->reused<<" retained, "<<plan->moved<<" moved shape instances.\n"
                 <<"Mean error: "<<std::setprecision(1)<<plan->meanError<<"% (worst "<<plan->worstError<<"%).\n";
             if(limited)report<<"Frame limit reached. Only the beginning of the video is included.\n";
+            if(overall>20000)report<<"Large import: the editor may pause or lag. Save your level first.\n";
             report<<"Starts at the normal Spawn trigger and follows the camera. Save first.";
             job->stage.store(AnimStage::Review);updateAnimationProgress(0.f);
             auto popup=geode::createQuickPopup("Build animation?",report.str(),"Cancel","Build",

@@ -24,7 +24,7 @@ inline std::vector<bool> visible(Image const& im,std::vector<Primitive>const& sh
     return keep;
 }
 inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effort,int target,bool ellipse,int totalLimit,std::function<void(int,int)> progress={}){
-    if(frames.empty()||fps<1||budget<1||budget>500||totalLimit<1)throw std::runtime_error("Invalid animation settings");
+    if(frames.empty()||fps<1||budget<1||budget>1800||totalLimit<1)throw std::runtime_error("Invalid animation settings");
     Plan plan;plan.w=frames[0].w;plan.h=frames[0].h;plan.fps=fps;plan.frames=int(frames.size());
     std::vector<Active> active;
     for(int f=0;f<plan.frames;++f){
@@ -79,7 +79,7 @@ inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effo
                 if(std::abs(p.x-it->p.x)>1e-7||std::abs(p.y-it->p.y)>1e-7){t.moves.push_back({f,p.x,p.y});++plan.moved;}
                 t.end=f;++plan.reused;
             }else{
-                if(int(plan.tracks.size())>=totalLimit)throw std::runtime_error("Animation exceeds total object budget. Reduce FPS, frame count or shapes per frame.");
+                if(int(plan.tracks.size())>=totalLimit)throw std::runtime_error("Animation exceeds your total art budget. Increase Animation total art budget in Geode settings, or reduce FPS/detail.");
                 id=plan.tracks.size();plan.tracks.push_back({p,f,f,z++,{}});
             }
             next.push_back({id,p});
@@ -95,14 +95,30 @@ inline Export serialize(Plan const& plan,double width,int layer,std::function<in
     if(plan.frames<=0||plan.w<=0||width<=0||plan.tracks.empty())throw std::runtime_error("No animation shapes");
     Export out;std::ostringstream os;os.imbue(std::locale::classic());os<<std::fixed<<std::setprecision(6);
     std::set<int> used;
-    auto group=[&](){int g=allocate();if(g<1||g>9999||!used.insert(g).second)throw std::runtime_error("Not enough free GD group IDs");++out.groups;return g;};
+    auto group=[&](){int g=allocate();if(g<1||g>9999||!used.insert(g).second)throw std::runtime_error("Not enough free GD group IDs (maximum 9999). Use a level with more free groups or reduce the animation complexity.");++out.groups;return g;};
     const int master=group(),start=group();out.kickoffGroup=start;
     std::map<std::pair<int,int>,int> life;
     std::map<int,int> events;
     std::vector<int> motionGroups(plan.tracks.size(),0);
+    using MotionKey=std::vector<std::tuple<int,int,int>>;
+    std::map<MotionKey,int> motionBank;
     auto event=[&](int f){if(f==0)return start;auto it=events.find(f);if(it!=events.end())return it->second;int g=group();events.emplace(f,g);return g;};
-    for(size_t i=0;i<plan.tracks.size();++i){auto const& t=plan.tracks[i];auto k=std::pair{t.begin,t.end};if(!life.contains(k))life[k]=group();if(!t.moves.empty())motionGroups[i]=group();}
     double u=width*30/plan.w,centerX=240.,centerY=0.;
+    size_t uniqueMotions=0;
+    for(size_t i=0;i<plan.tracks.size();++i){
+        auto const& t=plan.tracks[i];auto k=std::pair{t.begin,t.end};if(!life.contains(k))life[k]=group();
+        MotionKey key;int prevX=0,prevY=0;
+        for(auto const& m:t.moves){
+            int x=int(std::lround((m.x-t.first.x)*u)),y=int(std::lround((t.first.y-m.y)*u));
+            if(x==prevX&&y==prevY)continue;
+            key.emplace_back(m.frame,x-prevX,y-prevY);prevX=x;prevY=y;
+        }
+        if(!key.empty()){
+            auto it=motionBank.find(key);
+            if(it==motionBank.end()){uniqueMotions+=key.size();it=motionBank.emplace(std::move(key),group()).first;}
+            motionGroups[i]=it->second;
+        }
+    }
     for(size_t i=0;i<plan.tracks.size();++i){
         auto const& t=plan.tracks[i];auto const& p=t.first;
         const int id=p.kind==Kind::Ellipse?497:3092;const double base=id==497?50.:1.;
@@ -113,8 +129,9 @@ inline Export serialize(Plan const& plan,double width,int layer,std::function<in
         if(motionGroups[i])os<<"."<<motionGroups[i];os<<";";++out.objects;
     }
     // One ordinary spawn trigger starts a timeline. All other triggers are spawn-only.
+    const size_t columns=std::max<size_t>(32,size_t(std::ceil(std::sqrt(double(2+life.size()*3+uniqueMotions+size_t(plan.frames))))));
     auto trigger=[&](int id,int belonging){
-        size_t n=out.triggers++;double x=belonging?35.+double(n%32)*15:0.;double y=belonging?-plan.h*u*.5-45.-double(n/32)*15:0.;
+        size_t n=out.triggers++;double x=belonging?35.+double(n%columns)*8:0.;double y=belonging?plan.h*u*.5+45.+double(n/columns)*8:0.;
         os<<"1,"<<id<<",2,"<<x<<",3,"<<y<<",20,"<<layer;
         if(belonging)os<<",57,"<<belonging<<",62,1";
     };
@@ -128,14 +145,9 @@ inline Export serialize(Plan const& plan,double width,int layer,std::function<in
         if(first>0){alpha(start,g,false);alpha(event(first),g,true);}
         alpha(event(last+1),g,false);
     }
-    for(size_t i=0;i<plan.tracks.size();++i){
-        auto const& t=plan.tracks[i];int g=motionGroups[i];int prevX=0,prevY=0;
-        for(auto const& m:t.moves){
-            int x=int(std::lround((m.x-t.first.x)*u)),y=int(std::lround((t.first.y-m.y)*u));
-            if(x==prevX&&y==prevY)continue;
-            trigger(901,event(m.frame));os<<",51,"<<g<<",10,0,393,1,28,"<<x-prevX<<",29,"<<y-prevY<<";";
-            prevX=x;prevY=y;
-        }
+    // Tracks with identical quantized motion use a single group and one shared trigger per step.
+    for(auto const& [key,g]:motionBank)for(auto const& [frame,dx,dy]:key){
+        trigger(901,event(frame));os<<",51,"<<g<<",10,0,393,1,28,"<<dx<<",29,"<<dy<<";";
     }
     for(auto [frame,g]:events)spawn(start,g,double(frame)/plan.fps);
     out.raw=os.str();return out;

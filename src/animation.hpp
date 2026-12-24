@@ -1,5 +1,6 @@
 #pragma once
 #include "vector_optimizer.hpp"
+#include "gradient.hpp"
 #include <functional>
 #include <unordered_map>
 #include <set>
@@ -14,6 +15,8 @@ struct Plan {
     size_t naiveShapes=0,reused=0,moved=0;
     double worstError=0,meanError=0;
     std::vector<Track> tracks;
+    gradient::Mesh gradients;
+    size_t maskedPixels=0;
 };
 struct Active {size_t id;Primitive p;};
 inline std::vector<bool> visible(Image const& im,std::vector<Primitive>const& shapes){
@@ -33,7 +36,9 @@ inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effo
         double goal=std::pow(target/100.,2)*alphaLoss*im.w*im.h;
         std::vector<Primitive> old;for(auto const& a:active)old.push_back(a.p);
         double oldLoss=vector::renderLoss(im,old);
-        if(!old.empty()&&oldLoss<=goal){
+        bool maskSafe=true;
+        if(oldLoss<=goal)for(auto const& p:old)vector::spans(p,im,[&](vector::Span s){for(int x=s.l;x<s.r;++x)if(im.pixels[s.y*im.w+x].a<128)maskSafe=false;});
+        if(!old.empty()&&oldLoss<=goal&&maskSafe){
             for(auto const& a:active){plan.tracks[a.id].end=f;++plan.reused;}
             plan.naiveShapes+=active.size();
             double error=vector::rmsePercent(im,oldLoss);plan.meanError+=error;plan.worstError=std::max(plan.worstError,error);continue;
@@ -93,9 +98,9 @@ inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effo
     }
     plan.meanError/=plan.frames;if(progress)progress(plan.frames,plan.frames);return plan;
 }
-struct Export {std::string raw;size_t objects=0,triggers=0,groups=0;int kickoffGroup=0;};
-inline Export serialize(Plan const& plan,double width,int layer,std::function<int()> allocate,double speed=1.0){
-    if(plan.frames<=0||plan.w<=0||width<=0||plan.tracks.empty()||speed<=0)throw std::runtime_error("No animation shapes");
+struct Export {std::string raw;size_t objects=0,triggers=0,groups=0,gradientTriggers=0;int kickoffGroup=0;};
+inline Export serialize(Plan const& plan,double width,int layer,std::function<int()> allocate,double speed=1.0,int paletteBase=900){
+    if(plan.frames<=0||plan.w<=0||width<=0||(plan.tracks.empty()&&plan.gradients.changes.empty()&&!plan.maskedPixels)||speed<=0)throw std::runtime_error("No animation shapes");
     Export out;std::ostringstream os;os.imbue(std::locale::classic());os<<std::fixed<<std::setprecision(6);
     std::set<int> used;
     auto group=[&](){int g=allocate();if(g<1||g>9999||!used.insert(g).second)throw std::runtime_error("Not enough free GD group IDs (maximum 9999). Use a level with more free groups or reduce the animation complexity.");++out.groups;return g;};
@@ -142,6 +147,40 @@ inline Export serialize(Plan const& plan,double width,int layer,std::function<in
     auto spawn=[&](int belonging,int target,double delay){trigger(1268,belonging);os<<",51,"<<target<<",63,"<<delay<<";";};
     auto alpha=[&](int belonging,int target,bool on){trigger(1007,belonging);os<<",51,"<<target<<",10,0,35,"<<int(on)<<";";};
     spawn(0,start,0);
+    // Native vertex-mode gradients. Each grid vertex is backed by a shared
+    // invisible, camera-followed decoration. A stable gradient ID per cell
+    // is updated only when the fitted colors change.
+    if(!plan.gradients.changes.empty()){
+        if(paletteBase<1||paletteBase+gradient::levels-1>999)throw std::runtime_error("Invalid gradient palette");
+        auto const& mesh=plan.gradients;
+        std::map<std::pair<int,int>,int> vertices;
+        auto vertex=[&](int x,int y){
+            auto key=std::pair{x,y};auto it=vertices.find(key);
+            if(it!=vertices.end())return it->second;
+            int g=group();vertices.emplace(key,g);
+            os<<"1,3092,2,"<<centerX+(x*plan.w/mesh.cols-plan.w*.5)*u<<",3,"<<centerY+(plan.h*.5-y*plan.h/mesh.rows)*u
+              <<",20,"<<layer<<",21,1011,22,1011,24,5,25,-999,64,1,67,1,121,1,135,1,128,1,129,1,57,"<<master<<"."<<g<<";";
+            ++out.objects;return g;
+        };
+        std::set<int> palette;
+        for(auto const& c:mesh.changes)if(c.top>=0){palette.insert(c.top);palette.insert(c.bottom);}
+        for(int i:palette){
+            int v=gradient::value(i);trigger(899,start);
+            os<<",7,"<<v<<",8,"<<v<<",9,"<<v<<",10,0,23,"<<paletteBase+i<<",35,1;";
+        }
+        for(auto const& c:mesh.changes){
+            int x=c.cell%mesh.cols,y=c.cell/mesh.cols;
+            // GL alpha blending mode 0, background layer 2, editor preview opaque.
+            int eventGroup=event(c.frame);
+            int tl=0,tr=0,bl=0,br=0;
+            if(c.top>=0){tl=vertex(x,y);tr=vertex(x+1,y);bl=vertex(x,y+1);br=vertex(x+1,y+1);}
+            trigger(2903,eventGroup);++out.gradientTriggers;
+            os<<",209,"<<c.cell+1;
+            if(c.top<0)os<<",208,1;";
+            else os<<",6,"<<(c.horizontal?270:0)<<",21,"<<paletteBase+c.top<<",22,"<<paletteBase+c.bottom<<",155,"<<paletteBase+c.top<<",156,"<<paletteBase+c.bottom
+                <<",174,0,202,2,203,"<<bl<<",204,"<<br<<",205,"<<tl<<",206,"<<tr<<",207,1,456,1;";
+        }
+    }
     // Camera lock includes invisible parts so that future frames appear in the correct space.
     trigger(901,start);os<<",51,"<<master<<",10,"<<double(plan.frames)/plan.fps/speed+.1<<",141,1,142,1,143,1,144,1;";
     for(auto const& [interval,g]:life){
@@ -162,8 +201,11 @@ inline Export serialize(Plan const& plan,double width,int layer,std::function<in
     // Keep a classic level long enough to show the whole clip, even at high player speed.
     // An invisible non-colliding marker remains static, unlike the camera-follow art.
     const double endX=std::max(600.,double(plan.frames)/plan.fps/speed*600.+600.);
-    os<<"1,3092,2,"<<endX<<",3,240,20,"<<layer<<",21,1011,24,5,25,-999,64,1,67,1,121,1,128,1,129,1;";
+    os<<"1,3092,2,"<<endX<<",3,240,20,"<<layer<<",21,1011,24,5,25,-999,64,1,67,1,121,1,135,1,128,1,129,1;";
     ++out.objects;
     out.raw=os.str();return out;
 }
 }
+
+
+

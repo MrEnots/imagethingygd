@@ -6,6 +6,7 @@
 #include "animation.hpp"
 #include "gd_catalog.hpp"
 #include "win_video.hpp"
+#include "chroma_mask.hpp"
 #include <atomic>
 #include <thread>
 #include <memory>
@@ -202,6 +203,7 @@ class $modify(ArtImporterUI, EditorUI) {
         }
         try{
             job->stage.store(AnimStage::Preparing);updateAnimationProgress(0.f);
+            if(!plan->gradients.changes.empty()&&job->editor->getAllObjects()->count()!=0)throw std::runtime_error("The level is no longer empty; native gradients need a blank level.");
             std::unordered_set<int> reserved;
             auto data=std::make_shared<art::animation::Export>(art::animation::serialize(*plan,width,layer,[&](){
                 int group=job->editor->getNextFreeGroupID(reserved);
@@ -211,10 +213,12 @@ class $modify(ArtImporterUI, EditorUI) {
             size_t cap=size_t(Mod::get()->getSettingValue<int64_t>("animation-all-objects"));
             if(overall>cap)throw std::runtime_error("Animation needs "+std::to_string(overall)+" total objects, exceeding your configured limit of "+std::to_string(cap)+". Increase Animation total object limit in Geode settings.");
             std::ostringstream report;
+            if(plan->maskedPixels)report<<"Chroma matte: "<<std::fixed<<std::setprecision(1)<<100.*plan->maskedPixels/(double(plan->w)*plan->h*plan->frames)<<"% of sampled pixels transparent.\n";
+            if(data->gradientTriggers)report<<data->gradientTriggers<<" native vertex gradient commands (experimental).\n";
             report<<plan->frames<<" frames at "<<plan->fps<<" FPS ("<<std::fixed<<std::setprecision(2)<<double(plan->frames)/plan->fps/speed<<"s at "<<int(speed*100)<<"% speed).\n"
                 <<data->objects<<" art objects, "<<data->triggers<<" triggers, "<<data->groups<<" groups.\n"
                 <<plan->reused<<" retained, "<<plan->moved<<" moved shape instances.\n"
-                <<"Mean error: "<<std::setprecision(1)<<plan->meanError<<"% (worst "<<plan->worstError<<"%).\n";
+                <<(data->gradientTriggers?"Decoration residual: ":"Mean error: ")<<std::setprecision(1)<<plan->meanError<<"% (worst "<<plan->worstError<<"%).\n";
             if(limited)report<<"Frame limit reached. Only the beginning of the video is included.\n";
             if(overall>20000)report<<"Large import: the editor may pause or lag. Save your level first.\n";
             report<<"Starts at the normal Spawn trigger and follows the camera. Save first.";
@@ -254,6 +258,12 @@ class $modify(ArtImporterUI, EditorUI) {
             int width=setting("animation-width"),layer=setting("layer");
             double speed=setting("animation-playback-percent")/100.;
             bool moveParts=mod->getSettingValue<bool>("animation-move-parts"),autoBudget=mod->getSettingValue<bool>("animation-auto-budget");
+            bool mask=mod->getSettingValue<bool>("animation-chroma-mask");
+            int maskThreshold=setting("animation-mask-threshold"),maskGap=setting("animation-mask-gap");
+            bool gradients=mod->getSettingValue<bool>("animation-native-gradients");
+            // Gradient IDs and grayscale channels 900-915 must not override an existing build.
+            if(gradients&&m_editorLayer->getAllObjects()->count()!=0)
+                throw std::runtime_error("Experimental native gradients require an empty level. Disable the setting to import into an existing level.");
             auto catalog=mod->getSettingValue<bool>("use-deco-catalog")?&art::gd_catalog::get():nullptr;
             auto toolbox=ObjectToolbox::sharedState();
             auto frame=toolbox?toolbox->intKeyToFrame(497):nullptr;
@@ -263,7 +273,7 @@ class $modify(ArtImporterUI, EditorUI) {
             auto hold=std::shared_ptr<ArtImporterUI>(this,[](ArtImporterUI* ui){ui->release();});
             job->total.store(maxFrames);job->stage.store(AnimStage::Decoding);updateAnimationProgress(0.f);
             log::info("Animation import started: {} FPS, up to {} frames",fps,maxFrames);
-            std::thread([hold,job,path=*path,fps,maxFrames,detail,budget,total,target,effort,width,layer,ellipse,catalog,speed,moveParts,autoBudget]() mutable {
+            std::thread([hold,job,path=*path,fps,maxFrames,detail,budget,total,target,effort,width,layer,ellipse,catalog,speed,moveParts,autoBudget,mask,maskThreshold,maskGap,gradients]() mutable {
                 try{
                     auto progress=[&](int done,int count){
                         if(job->cancelled.load())throw AnimationCancelled{};
@@ -272,7 +282,23 @@ class $modify(ArtImporterUI, EditorUI) {
                     auto video=art::readVideo(path,detail,fps,maxFrames,progress);
                     progress(0,int(video.frames.size()));job->stage.store(AnimStage::Optimizing);
                     if(autoBudget)total=std::max(total,int(video.frames.size())*budget);
+                    size_t masked=0;
+                    if(mask)for(int f=0;f<int(video.frames.size());++f){
+                        progress(f,int(video.frames.size()));
+                        masked+=art::mask::removeChroma(video.frames[f],maskThreshold,maskGap);
+                    }
+                    art::gradient::Mesh mesh;
+                    if(gradients){
+                        auto candidate=video.frames;
+                        mesh=art::gradient::extract(candidate,progress);
+                        // Don't use the mesh when its fixed setup/change overhead is
+                        // unlikely to save objects versus several flat gradient bands.
+                        size_t overhead=mesh.changes.size()+size_t(mesh.cols+1)*(mesh.rows+1)+art::gradient::levels;
+                        if(mesh.cellsDrawn*4>overhead)video.frames=std::move(candidate);
+                        else mesh={};
+                    }
                     auto plan=std::make_shared<art::animation::Plan>(art::animation::optimize(video.frames,fps,budget,effort,target,ellipse,total,progress,catalog,moveParts));
+                    plan->maskedPixels=masked;plan->gradients=std::move(mesh);
                     job->stage.store(AnimStage::Preparing);
                     bool limited=video.limited;
                     Loader::get()->queueInMainThread([hold=std::move(hold),job,plan,width,layer,limited,speed](){
@@ -292,3 +318,5 @@ class $modify(ArtImporterUI, EditorUI) {
         }catch(std::exception const& e){finishAnimation(job);animationError(e.what());}
     }
 };
+
+

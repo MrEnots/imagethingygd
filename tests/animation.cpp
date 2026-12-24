@@ -1,4 +1,5 @@
 #include "animation.hpp"
+#include "chroma_mask.hpp"
 #include <cassert>
 #include <iostream>
 int main(){
@@ -53,5 +54,31 @@ int main(){
     }
     assert(std::abs(sumDelay-double(p.frames)/p.fps/.5)<1e-4);
     auto fixed=optimize(frames,6,30,128,3,true,200,{},nullptr,false);assert(fixed.moved==0);
+    // Colored matte removes saturation and fills crossed short grayscale gaps,
+    // but preserves unrelated grayscale pixels.
+    Image key{20,20,std::vector<Pixel>(400,{110,110,110,255})};
+    for(int y=5;y<15;++y)for(int x=5;x<15;++x)if(x==5||x==14||y==5||y==14)key.pixels[y*20+x]={255,0,128,255};
+    auto count=mask::removeChroma(key,20,50);
+    assert(count==100&&key.at(10,10).a==0&&key.at(2,2).a==255);
+    // Reusing the old frame must never cover a newly transparent pixel, even
+    // when the overall residual would be under the user-selected threshold.
+    Image opaque{32,32,std::vector<Pixel>(1024,{100,100,100,255})};auto hole=opaque;hole.pixels[16*32+16].a=0;
+    auto keyed=optimize({opaque,hole},12,30,32,10,true,1000,{},nullptr,false);
+    for(auto const& t:keyed.tracks)if(t.begin<=1&&t.end>=1)
+        art::vector::spans(t.first,hole,[&](art::vector::Span s){assert(s.y!=16||s.r<=16||s.l>16);});
+    // Smooth grayscale fits a native quad, irregular silhouette does not.
+    Image ramp{64,64,std::vector<Pixel>(4096)};
+    for(int y=0;y<64;++y){auto v=uint8_t(std::lround(255.*(y+.5)/64));for(int x=0;x<64;++x)ramp.pixels[y*64+x]={v,v,v,255};}
+    std::vector<Image> rampFrames(12,ramp);
+    auto mesh=gradient::extract(rampFrames);
+    assert(mesh.cellsDrawn==48&&mesh.changes.size()==8);
+    assert(rampFrames.front().at(20,20).a==0);
+    auto meshPlan=optimize(rampFrames,12,30,32,5,true,1000);meshPlan.gradients=mesh;
+    int meshGroup=0;auto grad=serialize(meshPlan,18,0,[&](){return ++meshGroup;});
+    assert(grad.gradientTriggers==8&&grad.objects==10); // 9 shared corners + end marker
+    assert(grad.raw.find(",207,1,456,1;")!=std::string::npos&&grad.raw.find(",208,1;")!=std::string::npos);
+    auto irregular=ramp;irregular.pixels[10*64+10]={0,0,0,0};double e=0;assert(!gradient::fit(irregular,{0,0,32,32},e));
+    std::cout<<"PASS: chroma matte, transparent reuse, shared vertex gradients, palette and native enable/disable export.\n";
     std::cout<<"PASS: lifetime, movement, camera lock, native trigger schedule and static deduplication.\n";
 }
+

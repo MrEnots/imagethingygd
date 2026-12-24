@@ -3,7 +3,7 @@
   "gd": {"win":"2.2091"},
   "id":"enots.gdartimporter",
   "name":"GD Art Importer",
-  "version":"v1.3.0",
+  "version":"v1.4.0",
   "developer":"Enots",
   "description":"Import images and MP4 video as optimized Geometry Dash art, using native animation triggers.",
   "settings":{
@@ -13,6 +13,10 @@
     "target-error":{"type":"int","name":"Target error (%)","description":"Stop once estimated image error reaches this tolerance. Lower means greater fidelity.","default":5,"min":0,"max":25},
     "allow-ellipse":{"type":"bool","name":"Use circles and ellipses","default":true},
     "use-deco-catalog":{"type":"bool","name":"Search decorative object catalog","description":"Inspect compatible static GD decorations and use their sampled silhouettes.","default":true},
+    "animation-chroma-mask":{"type":"bool","name":"Mask colored glitch regions","description":"Treat colorful pixels as transparent so custom effects behind the art can show through. Best for mostly grayscale clips.","default":false},
+    "animation-mask-threshold":{"type":"int","name":"Mask color threshold","description":"RGB channel difference needed to key a pixel. Lower values mask more muted colors.","default":20,"min":1,"max":100},
+    "animation-mask-gap":{"type":"int","name":"Mask gap closing (% of width)","description":"Bridge small grayscale holes bounded by colored pixels in both directions. Higher values can remove nearby grayscale details.","default":8,"min":0,"max":20},
+    "animation-native-gradients":{"type":"bool","name":"Native vertex gradients (experimental)","description":"Use reusable quadrilateral Gradient triggers for smooth grayscale regions. Requires a blank level; disabled by default until tested in-game.","default":false},
     "animation-move-parts":{"type":"bool","name":"Use movement reuse (experimental)","description":"Off prioritizes accurate static placements and avoids movement drift. Unchanged shapes are still reused.","default":false},
     "animation-auto-budget":{"type":"bool","name":"Auto art budget","description":"Allow enough unique decorations for the selected frame count and shape limit, avoiding an arbitrary mid-clip failure.","default":true},
     "animation-width":{"type":"int","name":"Animation width (blocks)","description":"Separate on-screen animation width. 18 blocks is close to a normal viewport.","default":18,"min":1,"max":200},
@@ -30,3 +34,4 @@
     "group":{"type":"int","name":"Group ID (0 = none)","default":0,"min":0,"max":9999}
   }
 }
+

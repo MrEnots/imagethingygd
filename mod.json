@@ -1,0 +1,16 @@
+{
+  "geode": "6.1.0",
+  "gd": {"win":"2.2091"},
+  "id":"enots.gdartimporter",
+  "name":"GD Art Importer",
+  "version":"v1.0.0",
+  "developer":"Enots",
+  "description":"Convert pictures into optimized, editable Geometry Dash decorations directly in the editor.",
+  "settings":{
+    "object-limit":{"type":"int","name":"Object limit","description":"Maximum number of decorations created per import.","default":1500,"min":1,"max":10000},
+    "detail":{"type":"int","name":"Image detail","description":"Maximum working image dimension, in pixels.","default":192,"min":16,"max":512},
+    "width":{"type":"int","name":"Width (blocks)","default":30,"min":1,"max":200},
+    "layer":{"type":"int","name":"Editor layer","default":0,"min":0,"max":999},
+    "group":{"type":"int","name":"Group ID (0 = none)","default":0,"min":0,"max":9999}
+  }
+}

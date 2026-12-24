@@ -1,0 +1,8 @@
+GD Art Importer standalone tests:
+
+- MSVC 14.44 Windows x64: core optimizer compiled; tests passed.
+- Windows WIC decoder compiled and linked; synthetic RGBA PNG decoded at 192x108, optimized to 9 objects.
+- Core budget test: 20 versus 100 objects, weighted squared error 1443260 -> 306024.
+- Geode integration not compiled: SDK and CLI absent; terminal GitHub DNS failure prevented downloading SDK.
+
+The code is intended for Geode 6.1.0 / Geometry Dash 2.2091 x64, as identified in the local game logs.

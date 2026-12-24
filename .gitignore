@@ -1,0 +1,7 @@
+/build/
+/build-*/
+*.obj
+*.exe
+*.pdb
+*.dll
+*.geode

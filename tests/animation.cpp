@@ -60,6 +60,11 @@ int main(){
     for(int y=5;y<15;++y)for(int x=5;x<15;++x)if(x==5||x==14||y==5||y==14)key.pixels[y*20+x]={255,0,128,255};
     auto count=mask::removeChroma(key,20,50);
     assert(count==100&&key.at(10,10).a==0&&key.at(2,2).a==255);
+    Image checker{32,32,std::vector<Pixel>(1024,{100,100,100,255})};
+    for(int y=10;y<18;++y)for(int x=10;x<18;++x)checker.pixels[y*32+x]={245,245,245,255};
+    for(int y=10;y<18;++y){checker.pixels[y*32+9]={255,0,200,255};checker.pixels[y*32+18]={255,0,200,255};}
+    mask::removeChroma(checker,20,12);
+    assert(checker.at(14,14).a==0&&checker.at(20,20).a==255);
     // Reusing the old frame must never cover a newly transparent pixel, even
     // when the overall residual would be under the user-selected threshold.
     Image opaque{32,32,std::vector<Pixel>(1024,{100,100,100,255})};auto hole=opaque;hole.pixels[16*32+16].a=0;
@@ -81,4 +86,5 @@ int main(){
     std::cout<<"PASS: chroma matte, transparent reuse, shared vertex gradients, palette and native enable/disable export.\n";
     std::cout<<"PASS: lifetime, movement, camera lock, native trigger schedule and static deduplication.\n";
 }
+
 

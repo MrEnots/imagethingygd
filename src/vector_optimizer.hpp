@@ -231,7 +231,7 @@ inline void prune(Image const& im,VecResult& result){
     }
     std::reverse(keep.begin(),keep.end());result.shapes=std::move(keep);result.loss=renderLoss(im,result.shapes);
 }
-inline VecResult optimize(Image const& im,int budget,int effort,double targetPercent,bool ellipse=true,bool triangle=true){
+inline VecResult optimize(Image const& im,int budget,int effort,double targetPercent,bool ellipse=true,bool triangle=false){
     if(im.w<1||im.h<1||im.w>512||im.h>512||im.pixels.size()!=size_t(im.w)*im.h||budget<1||budget>10000)throw std::runtime_error("Invalid image or budget");
     effort=std::clamp(effort,16,256);double goal=std::pow(std::clamp(targetPercent,0.,100.)/100.,2)*alphaLoss*im.w*im.h;
     // Two independent search passes only when the higher effort setting is selected.

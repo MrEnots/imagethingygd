@@ -14,11 +14,15 @@ int main(){
     Image tri{80,80,std::vector<Pixel>(80*80)};
     Primitive t{Kind::Triangle,40,40,30,30,0,{230,100,70,255}};
     spans(t,tri,[&](Span s){for(int x=s.l;x<s.r;++x)tri.pixels[s.y*tri.w+x]=t.color;});
-    auto tr=art::vector::optimize(tri,80,128,1);
+    auto tr=art::vector::optimize(tri,80,128,1,true,true);
     std::cout<<"Transparent triangle: "<<tr.shapes.size()<<" objects, error "<<rmsePercent(tri,tr.loss)<<"%\n";
     assert(tr.shapes.size()<8&&rmsePercent(tri,tr.loss)<6);
     auto text=art::vector::serialize(tri,tr.shapes,20,9,0);
     assert(text.find("1,1747,")!=std::string::npos && text.find("121,1")!=std::string::npos);
+    auto safe=art::vector::optimize(tri,80,128,3);
+    assert(std::none_of(safe.shapes.begin(),safe.shapes.end(),[](auto p){return p.kind==Kind::Triangle;}));
+    auto safeText=art::vector::serialize(tri,safe.shapes,20,9,0);
+    assert(safeText.find("1,1747,")==std::string::npos);
     Image transparent{32,32,std::vector<Pixel>(1024)};
     assert(art::vector::optimize(transparent,100,32,0).shapes.empty());
     Image solid{32,32,std::vector<Pixel>(1024,{20,30,40,255})};

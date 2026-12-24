@@ -3,7 +3,7 @@
   "gd": {"win":"2.2091"},
   "id":"enots.gdartimporter",
   "name":"GD Art Importer",
-  "version":"v1.1.0",
+  "version":"v1.1.1",
   "developer":"Enots",
   "description":"Fit overlapping, rotated Geometry Dash shapes to an image with a configurable error target and object budget.",
   "settings":{
@@ -12,7 +12,6 @@
     "search-effort":{"type":"int","name":"Search effort","description":"Candidate search per object. Higher values try more arrangements.","default":128,"min":16,"max":256},
     "target-error":{"type":"int","name":"Target error (%)","description":"Stop once estimated image error reaches this tolerance. Lower means greater fidelity.","default":5,"min":0,"max":25},
     "allow-ellipse":{"type":"bool","name":"Use circles and ellipses","default":true},
-    "allow-triangle":{"type":"bool","name":"Use triangles","default":true},
     "width":{"type":"int","name":"Width (blocks)","default":30,"min":1,"max":200},
     "layer":{"type":"int","name":"Editor layer","default":0,"min":0,"max":999},
     "group":{"type":"int","name":"Group ID (0 = none)","default":0,"min":0,"max":9999}

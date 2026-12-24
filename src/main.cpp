@@ -4,6 +4,7 @@
 #include "win_image.hpp"
 #include "vector_optimizer.hpp"
 #include "animation.hpp"
+#include "gd_catalog.hpp"
 #include "win_video.hpp"
 #include <atomic>
 #include <thread>
@@ -87,18 +88,20 @@ class $modify(ArtImporterUI, EditorUI) {
             // Object 1747 produced black artifacts in a live editor test; do not import it.
             int effort=int(mod->getSettingValue<int64_t>("search-effort"));
             int target=int(mod->getSettingValue<int64_t>("target-error"));
-            auto result=art::vector::optimize(image,limit,effort,target,ellipse,false);
+            auto catalog=mod->getSettingValue<bool>("use-deco-catalog")?&art::gd_catalog::get():nullptr;
+            auto result=art::vector::optimize(image,limit,effort,target,ellipse,false,catalog);
             if(result.shapes.empty()){
                 MessageBoxW(owner,L"No visible objects were produced. Try raising detail/object limit.",L"GD Art Importer",MB_OK|MB_ICONINFORMATION);return;
             }
-            size_t rectangles=0,ellipses=0;
+            size_t rectangles=0,ellipses=0,deco=0;
             for(auto const& p:result.shapes){
                 if(p.kind==art::vector::Kind::Ellipse)++ellipses;
+                else if(p.kind==art::vector::Kind::Decoration)++deco;
                 else ++rectangles;
             }
             std::wostringstream promptStream;
             promptStream<<L"Build "<<result.shapes.size()<<L" editable shapes?\n\n"
-                <<rectangles<<L" rectangles, "<<ellipses<<L" ellipses\n"
+                <<rectangles<<L" rectangles, "<<ellipses<<L" ellipses, "<<deco<<L" decorative shapes\n"
                 <<L"Estimated image error: "<<std::fixed<<std::setprecision(1)
                 <<art::vector::rmsePercent(image,result.loss)<<L"%\n\n"
                 <<L"Save your level first. The artwork will be placed near the editor camera.";
@@ -193,7 +196,7 @@ class $modify(ArtImporterUI, EditorUI) {
         log::info("Imported {} art objects and {} native animation triggers",data.objects,data.triggers);
     }
     void reviewAnimation(std::shared_ptr<AnimationJob> job,std::shared_ptr<ArtImporterUI> hold,
-        std::shared_ptr<art::animation::Plan> plan,int width,int layer,bool limited) {
+        std::shared_ptr<art::animation::Plan> plan,int width,int layer,bool limited,double speed) {
         if(activeAnimation!=job||job->cancelled.load()||LevelEditorLayer::get()!=job->editor){
             finishAnimation(job);return;
         }
@@ -203,12 +206,12 @@ class $modify(ArtImporterUI, EditorUI) {
             auto data=std::make_shared<art::animation::Export>(art::animation::serialize(*plan,width,layer,[&](){
                 int group=job->editor->getNextFreeGroupID(reserved);
                 reserved.insert(group);return group;
-            }));
+            },speed));
             size_t overall=data->objects+data->triggers;
             size_t cap=size_t(Mod::get()->getSettingValue<int64_t>("animation-all-objects"));
             if(overall>cap)throw std::runtime_error("Animation needs "+std::to_string(overall)+" total objects, exceeding your configured limit of "+std::to_string(cap)+". Increase Animation total object limit in Geode settings.");
             std::ostringstream report;
-            report<<plan->frames<<" frames at "<<plan->fps<<" FPS ("<<std::fixed<<std::setprecision(2)<<double(plan->frames)/plan->fps<<"s).\n"
+            report<<plan->frames<<" frames at "<<plan->fps<<" FPS ("<<std::fixed<<std::setprecision(2)<<double(plan->frames)/plan->fps/speed<<"s at "<<int(speed*100)<<"% speed).\n"
                 <<data->objects<<" art objects, "<<data->triggers<<" triggers, "<<data->groups<<" groups.\n"
                 <<plan->reused<<" retained, "<<plan->moved<<" moved shape instances.\n"
                 <<"Mean error: "<<std::setprecision(1)<<plan->meanError<<"% (worst "<<plan->worstError<<"%).\n";
@@ -248,7 +251,10 @@ class $modify(ArtImporterUI, EditorUI) {
             int fps=setting("animation-fps"),maxFrames=setting("animation-frames");
             int detail=setting("animation-detail"),budget=setting("animation-shapes");
             int total=setting("animation-total"),target=setting("animation-error"),effort=setting("animation-effort");
-            int width=setting("width"),layer=setting("layer");
+            int width=setting("animation-width"),layer=setting("layer");
+            double speed=setting("animation-playback-percent")/100.;
+            bool moveParts=mod->getSettingValue<bool>("animation-move-parts"),autoBudget=mod->getSettingValue<bool>("animation-auto-budget");
+            auto catalog=mod->getSettingValue<bool>("use-deco-catalog")?&art::gd_catalog::get():nullptr;
             auto toolbox=ObjectToolbox::sharedState();
             auto frame=toolbox?toolbox->intKeyToFrame(497):nullptr;
             bool ellipse=mod->getSettingValue<bool>("allow-ellipse")&&frame&&std::string(frame)=="d_circle_02_001.png";
@@ -257,7 +263,7 @@ class $modify(ArtImporterUI, EditorUI) {
             auto hold=std::shared_ptr<ArtImporterUI>(this,[](ArtImporterUI* ui){ui->release();});
             job->total.store(maxFrames);job->stage.store(AnimStage::Decoding);updateAnimationProgress(0.f);
             log::info("Animation import started: {} FPS, up to {} frames",fps,maxFrames);
-            std::thread([hold,job,path=*path,fps,maxFrames,detail,budget,total,target,effort,width,layer,ellipse]() mutable {
+            std::thread([hold,job,path=*path,fps,maxFrames,detail,budget,total,target,effort,width,layer,ellipse,catalog,speed,moveParts,autoBudget]() mutable {
                 try{
                     auto progress=[&](int done,int count){
                         if(job->cancelled.load())throw AnimationCancelled{};
@@ -265,11 +271,12 @@ class $modify(ArtImporterUI, EditorUI) {
                     };
                     auto video=art::readVideo(path,detail,fps,maxFrames,progress);
                     progress(0,int(video.frames.size()));job->stage.store(AnimStage::Optimizing);
-                    auto plan=std::make_shared<art::animation::Plan>(art::animation::optimize(video.frames,fps,budget,effort,target,ellipse,total,progress));
+                    if(autoBudget)total=std::max(total,int(video.frames.size())*budget);
+                    auto plan=std::make_shared<art::animation::Plan>(art::animation::optimize(video.frames,fps,budget,effort,target,ellipse,total,progress,catalog,moveParts));
                     job->stage.store(AnimStage::Preparing);
                     bool limited=video.limited;
-                    Loader::get()->queueInMainThread([hold=std::move(hold),job,plan,width,layer,limited](){
-                        hold->reviewAnimation(job,hold,plan,width,layer,limited);
+                    Loader::get()->queueInMainThread([hold=std::move(hold),job,plan,width,layer,limited,speed](){
+                        hold->reviewAnimation(job,hold,plan,width,layer,limited,speed);
                     });
                 }catch(AnimationCancelled const&){
                     Loader::get()->queueInMainThread([hold=std::move(hold),job](){hold->finishAnimation(job);});

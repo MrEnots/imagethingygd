@@ -30,6 +30,16 @@ int main(){
     assert(s.shapes.size()==1&&s.loss==0);
     auto rect=art::vector::optimize(logo,5,32,0,false,false);
     assert(rect.shapes.size()<=5&&std::all_of(rect.shapes.begin(),rect.shapes.end(),[](auto p){return p.kind==Kind::Rectangle;}));
+    // A non-convex ring mask must retain its hole and use its actual deco ID and base dimensions.
+    std::vector<uint8_t> mask{1,1,1,1,0,1,1,1,1};
+    auto m=makeMask(4321,12,15,3,mask);Image ring{30,30,std::vector<Pixel>(900)};
+    Primitive p{Kind::Decoration,15,15,15,15,0,{255,255,255,255},&m};
+    size_t coverage=0;spans(p,ring,[&](Span s){coverage+=s.r-s.l;for(int x=s.l;x<s.r;++x)ring.pixels[s.y*ring.w+x]=p.color;});
+    assert(coverage==800&&ring.at(15,15).a==0);
+    auto raw=art::vector::serialize(ring,{p},1,0,0);
+    assert(raw.find("1,4321,")!=std::string::npos);
+    Catalog cat{m};auto fit=art::vector::optimize(ring,1,32,0,false,false,&cat);assert(fit.shapes.size()==1&&fit.shapes.front().kind==Kind::Decoration&&fit.loss==0);Image filled{30,30,std::vector<Pixel>(900,{200,150,20,255})};
+    art::vector::Search search(filled,false,false,123,&cat);assert(search.fixedGain(p)>0);
     std::cout<<"PASS: vector geometry, layers, transparency, budget, early stop, primitive export and ID fallback.\n";
 }
 

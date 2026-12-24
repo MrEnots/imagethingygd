@@ -5,8 +5,28 @@
 #include <numeric>
 
 namespace art::vector {
-enum class Kind { Rectangle, Ellipse, Triangle };
-struct Primitive {Kind kind=Kind::Rectangle;double x=0,y=0,rx=1,ry=1,angle=0;Pixel color{0,0,0,255};};
+enum class Kind { Rectangle, Ellipse, Triangle, Decoration };
+struct MaskEdge {double x1,y1,x2,y2;};
+struct DecoMask {int id=0;double width=1,height=1;std::vector<MaskEdge> edges;};
+using Catalog=std::vector<DecoMask>;
+struct Primitive {Kind kind=Kind::Rectangle;double x=0,y=0,rx=1,ry=1,angle=0;Pixel color{0,0,0,255};DecoMask const* mask=nullptr;};
+// Convert an actual sampled silhouette into merged boundary runs, including holes.
+inline DecoMask makeMask(int id,double width,double height,int n,std::vector<uint8_t> const& pixels){
+    DecoMask m{id,width,height,{}};if(n<1||pixels.size()!=size_t(n)*n)return m;
+    auto solid=[&](int x,int y){return x>=0&&x<n&&y>=0&&y<n&&pixels[y*n+x]!=0;};
+    auto norm=[&](int v){return 2.*v/n-1;};
+    for(int y=0;y<=n;++y)for(int x=0;x<n;){
+        if(solid(x,y-1)==solid(x,y)){++x;continue;}
+        int begin=x;while(x<n&&solid(x,y-1)!=solid(x,y))++x;
+        m.edges.push_back({norm(begin),norm(y),norm(x),norm(y)});
+    }
+    for(int x=0;x<=n;++x)for(int y=0;y<n;){
+        if(solid(x-1,y)==solid(x,y)){++y;continue;}
+        int begin=y;while(y<n&&solid(x-1,y)!=solid(x,y))++y;
+        m.edges.push_back({norm(x),norm(begin),norm(x),norm(y)});
+    }
+    return m;
+}
 struct VecResult {std::vector<Primitive> shapes;double loss=0;};
 struct Span {int y,l,r;};
 struct Point {double x,y;};
@@ -29,6 +49,24 @@ inline bool inside(Primitive const& p,Image const& im){
     return minx>=-.00001 && miny>=-.00001 && maxx<=im.w+.00001 && maxy<=im.h+.00001;
 }
 template<class F> inline void spans(Primitive const& p,Image const& im,F&& f){
+    if(p.kind==Kind::Decoration && p.mask){
+        double c=std::cos(p.angle),sn=std::sin(p.angle);
+        auto point=[&](double x,double y){return Point{p.x+x*p.rx*c-y*p.ry*sn,p.y+x*p.rx*sn+y*p.ry*c};};
+        std::vector<std::pair<Point,Point>> edges;edges.reserve(p.mask->edges.size());
+        double ylo=1e9,yhi=-1e9;
+        for(auto const& e:p.mask->edges){auto a=point(e.x1,e.y1),b=point(e.x2,e.y2);ylo=std::min({ylo,a.y,b.y});yhi=std::max({yhi,a.y,b.y});if(std::abs(a.y-b.y)>1e-9)edges.emplace_back(a,b);}
+        std::vector<double> cross;cross.reserve(edges.size());
+        for(int y=std::max(0,int(std::ceil(ylo-.5)));y<std::min(im.h,int(std::ceil(yhi-.5)));++y){
+            cross.clear();double py=y+.5;
+            for(auto const& [a,b]:edges)if((a.y<=py&&py<b.y)||(b.y<=py&&py<a.y))cross.push_back(a.x+(py-a.y)*(b.x-a.x)/(b.y-a.y));
+            std::sort(cross.begin(),cross.end());
+            for(size_t j=1;j<cross.size();j+=2){
+                int l=std::clamp(int(std::ceil(cross[j-1]-.5)),0,im.w),r=std::clamp(int(std::ceil(cross[j]-.5)),0,im.w);
+                if(r>l)f(Span{y,l,r});
+            }
+        }
+        return;
+    }
     auto pts=corners(p);int n=p.kind==Kind::Triangle?3:4;
     double c=std::cos(p.angle),s=std::sin(p.angle);
     double A=0,B=0,C=0,miny=1e9,maxy=-1e9;
@@ -71,10 +109,11 @@ class Search {
     std::vector<double> residual;
     std::vector<double> rowLoss;
     std::mt19937 rng;
-    bool ellipse,triangle;
+    bool ellipse,triangle;Catalog const* catalog;
     double uniform(double a,double b){return std::uniform_real_distribution<double>(a,b)(rng);}
     int randomInt(int a,int b){return std::uniform_int_distribution<int>(a,b)(rng);}
     Kind kind(){
+        if(catalog&&!catalog->empty()&&randomInt(0,3)==0)return Kind::Decoration;
         if(ellipse&&triangle)return Kind(randomInt(0,2));
         if(ellipse)return Kind(randomInt(0,1));
         if(triangle&&randomInt(0,1))return Kind::Triangle;
@@ -88,7 +127,7 @@ class Search {
         rowLoss[y]=double(rowError[i+im.w]);
     }
 public:
-    Search(Image const& input,bool e,bool t,unsigned seed):im(input),stride(im.w+1),integral(size_t(stride)*im.h),rowError(size_t(stride)*im.h),canvas(im.pixels.size()),residual(im.pixels.size()),rowLoss(im.h),rng(seed),ellipse(e),triangle(t){
+    Search(Image const& input,bool e,bool t,unsigned seed,Catalog const* masks=nullptr):im(input),stride(im.w+1),integral(size_t(stride)*im.h),rowError(size_t(stride)*im.h),canvas(im.pixels.size()),residual(im.pixels.size()),rowLoss(im.h),rng(seed),ellipse(e),triangle(t),catalog(masks){
         for(int y=0;y<im.h;++y){
             for(int x=0;x<im.w;++x){auto p=im.at(x,y);int a=p.a>=128;D v{p.r*a,p.g*a,p.b*a,a,(p.r*p.r+p.g*p.g+p.b*p.b)*a,1};
                 int i=y*stride+x+1;for(int j=0;j<6;++j)integral[i][j]=integral[i-1][j]+v[j];}
@@ -130,6 +169,7 @@ public:
         double maxr=std::max(im.w,im.h)*.52;
         auto radius=[&](){return .5*std::exp(uniform(0,std::log(maxr/.5)));};
         Primitive p{kind(),f.x,f.y,radius(),radius(),uniform(-std::numbers::pi,std::numbers::pi)};
+        if(p.kind==Kind::Decoration)p.mask=&(*catalog)[randomInt(0,int(catalog->size())-1)];
         if(randomInt(0,3)==0)p.angle=0;
         // A subset of proposals are broad, roughly circular regions.
         if(randomInt(0,4)==0)p.ry=p.rx;
@@ -145,7 +185,7 @@ public:
             case 2:p.rx=std::max(.5,p.rx*std::exp(uniform(-.6,.6)));break;
             case 3:p.ry=std::max(.5,p.ry*std::exp(uniform(-.6,.6)));break;
             case 4:p.angle+=uniform(-.5,.5);break;
-            case 5:p.kind=kind();break;
+            case 5:p.kind=kind();p.mask=p.kind==Kind::Decoration?&(*catalog)[randomInt(0,int(catalog->size())-1)]:nullptr;break;
             case 6:p.x+=uniform(-step,step);p.y+=uniform(-step,step);break;
         }return p;
     }
@@ -169,7 +209,7 @@ public:
         VecResult out;out.shapes=std::move(warm);out.loss=loss();if(out.loss<=goal)return out;
         // Seed actual connected-color regions with their oriented bounding boxes.
         // This makes clean artwork converge in a few shapes, not hundreds of tiny dots.
-        std::vector<Primitive> seeds;
+        std::vector<Primitive> seeds,maskRegions;
         std::vector<uint8_t> seen(im.pixels.size());
         for(int start=0;start<int(im.pixels.size());++start){
             if(seen[start])continue;seen[start]=1;auto base=im.pixels[start];if(base.a<128)continue;
@@ -185,6 +225,7 @@ public:
             }
             if(q.size()<4)continue;
             Primitive p{Kind::Rectangle,(x+X)*.5,(y+Y)*.5,(X-x)*.5,(Y-y)*.5,0};
+            if(catalog&&q.size()>=36)maskRegions.push_back(p);
             seeds.push_back(p);if(ellipse){p.kind=Kind::Ellipse;seeds.push_back(p);}
             // Moment fit estimates orientation and radii from a connected region.
             // An exact ellipse has covariance eigenvalues rx^2/4 and ry^2/4.
@@ -203,6 +244,20 @@ public:
                 seeds.push_back({Kind::Rectangle,mx+u*c-v*sn,my+u*sn+v*c,(hiX-loX+1)*.5,(hiY-loY+1)*.5,ang});
             }
             if(triangle){p.kind=Kind::Triangle;for(int k=0;k<4;++k){p.angle=k*std::numbers::pi/2;seeds.push_back(p);}}
+        }
+        // Evaluate the entire available catalog on the largest connected regions.
+        if(catalog&&!catalog->empty()){
+            std::sort(maskRegions.begin(),maskRegions.end(),[](auto const& a,auto const& b){return a.rx*a.ry>b.rx*b.ry;});
+            if(maskRegions.size()>4)maskRegions.resize(4);
+            for(auto bounds:maskRegions){
+                Eval best;
+                for(auto const& m:*catalog){
+                    auto p=bounds;p.kind=Kind::Decoration;p.mask=&m;
+                    auto e=evaluate(p);if(e.gain>best.gain)best=e;
+                    p.angle=std::numbers::pi;e=evaluate(p);if(e.gain>best.gain)best=e;
+                }
+                if(best.gain>0)seeds.push_back(best.p);
+            }
         }
         std::sort(seeds.begin(),seeds.end(),[](auto const& a,auto const& b){return a.rx*a.ry>b.rx*b.ry;});
         if(seeds.size()>256)seeds.resize(256);
@@ -242,12 +297,12 @@ inline void prune(Image const& im,VecResult& result){
     }
     std::reverse(keep.begin(),keep.end());result.shapes=std::move(keep);result.loss=renderLoss(im,result.shapes);
 }
-inline VecResult optimize(Image const& im,int budget,int effort,double targetPercent,bool ellipse=true,bool triangle=false){
+inline VecResult optimize(Image const& im,int budget,int effort,double targetPercent,bool ellipse=true,bool triangle=false,Catalog const* catalog=nullptr){
     if(im.w<1||im.h<1||im.w>512||im.h>512||im.pixels.size()!=size_t(im.w)*im.h||budget<1||budget>10000)throw std::runtime_error("Invalid image or budget");
     effort=std::clamp(effort,16,256);double goal=std::pow(std::clamp(targetPercent,0.,100.)/100.,2)*alphaLoss*im.w*im.h;
     // Two independent search passes only when the higher effort setting is selected.
-    Search search(im,ellipse,triangle,0xDECADE);auto best=search.run(budget,effort,goal);prune(im,best);
-    if(effort>=128){Search other(im,ellipse,triangle,0xC0FFEE);auto alt=other.run(budget,effort/2,goal);prune(im,alt);
+    Search search(im,ellipse,triangle,0xDECADE,catalog);auto best=search.run(budget,effort,goal);prune(im,best);
+    if(effort>=128){Search other(im,ellipse,triangle,0xC0FFEE,catalog);auto alt=other.run(budget,effort/2,goal);prune(im,alt);
         if((alt.loss<=goal&&best.loss<=goal&&alt.shapes.size()<best.shapes.size()) || (best.loss>goal&&alt.loss<best.loss))best=std::move(alt);}
     return best;
 }
@@ -256,12 +311,13 @@ inline std::string serialize(Image const& im,std::vector<Primitive>const& shapes
     std::ostringstream os;os.imbue(std::locale::classic());os<<std::fixed<<std::setprecision(6);double u=widthBlocks*30/im.w;
     int order=0;
     for(auto const& p:shapes){
-        int id=3092;double base=1;
-        if(p.kind==Kind::Ellipse){id=497;base=50;}
-        if(p.kind==Kind::Triangle){id=1747;base=30;}
+        int id=3092;double baseX=1,baseY=1;
+        if(p.kind==Kind::Ellipse){id=497;baseX=baseY=50;}
+        if(p.kind==Kind::Triangle){id=1747;baseX=baseY=30;}
+        if(p.kind==Kind::Decoration&&p.mask){id=p.mask->id;baseX=p.mask->width;baseY=p.mask->height;}
         auto [h,s,v]=hsv(p.color);
         os<<"1,"<<id<<",2,"<<p.x*u<<",3,"<<(im.h-p.y)*u<<",6,"<<p.angle*180/std::numbers::pi
-          <<",20,"<<layer<<",21,1010,22,1010,24,5,25,"<<order++<<",41,1,42,1,43,"<<h<<"a"<<s<<"a"<<v<<"a1a1,44,"<<h<<"a"<<s<<"a"<<v<<"a1a1,64,1,67,1,121,1,128,"<<2*p.rx*u/base<<",129,"<<2*p.ry*u/base;
+          <<",20,"<<layer<<",21,1010,22,1010,24,5,25,"<<order++<<",41,1,42,1,43,"<<h<<"a"<<s<<"a"<<v<<"a1a1,44,"<<h<<"a"<<s<<"a"<<v<<"a1a1,64,1,67,1,121,1,128,"<<2*p.rx*u/baseX<<",129,"<<2*p.ry*u/baseY;
         if(group)os<<",57,"<<group;os<<";";
     }
     return os.str();

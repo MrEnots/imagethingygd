@@ -25,7 +25,7 @@ int main(){
         assert(art::vector::rmsePercent(frames[f],art::vector::renderLoss(frames[f],parts))<7);
     }
     int group=100;auto ex=serialize(p,20,0,[&](){return ++group;});
-    assert(ex.objects==p.tracks.size()&&ex.triggers>0&&ex.groups>0);
+    assert(ex.objects==p.tracks.size()+1&&ex.triggers>0&&ex.groups>0);
     assert(ex.raw.find("1,1268,")!=std::string::npos&&ex.raw.find("1,1007,")!=std::string::npos&&ex.raw.find("141,1,142,1")!=std::string::npos&&ex.raw.find("393,1,28,")!=std::string::npos);
     assert(ex.raw.find("1,1747,")==std::string::npos);
     auto still=optimize(std::vector<Image>(12,frames.front()),6,30,128,3,true,200);
@@ -39,10 +39,19 @@ int main(){
         big.tracks.push_back({shape,0,1,i%1800-999,{{1,shape.x+1,shape.y}}});
     }
     int id=0;auto bigEx=serialize(big,20,0,[&](){return ++id;});
-    assert(bigEx.objects==25000&&bigEx.groups==6&&bigEx.triggers==6);
+    assert(bigEx.objects==25001&&bigEx.groups==6&&bigEx.triggers==6);
     std::cout<<"Large export: "<<bigEx.objects<<" parts, "<<bigEx.triggers<<" triggers, "<<bigEx.groups<<" shared groups.\n";
     auto high=optimize(std::vector<Image>{frames.front()},120,1800,32,5,true,375000);
     assert(high.tracks.size()>0&&high.tracks.size()<=1800);
     bool budgetError=false;try{optimize(frames,6,30,128,3,true,1);}catch(std::runtime_error const& e){budgetError=std::string(e.what()).find("Art budget of 1 reached at frame")!=std::string::npos;}assert(budgetError);
+    // Inspect the serialized chain, including the speed setting; cumulative delays are exact.
+    int g2=200;auto slow=serialize(p,20,0,[&](){return ++g2;},.5);
+    double sumDelay=0;size_t pos=0;
+    while(pos<slow.raw.size()){
+        auto end=slow.raw.find(';',pos);auto line=slow.raw.substr(pos,end-pos);pos=end+1;
+        if(line.starts_with("1,1268,")){auto delay=line.rfind(",63,");if(delay!=std::string::npos)sumDelay+=std::stod(line.substr(delay+4));}
+    }
+    assert(std::abs(sumDelay-double(p.frames)/p.fps/.5)<1e-4);
+    auto fixed=optimize(frames,6,30,128,3,true,200,{},nullptr,false);assert(fixed.moved==0);
     std::cout<<"PASS: lifetime, movement, camera lock, native trigger schedule and static deduplication.\n";
 }

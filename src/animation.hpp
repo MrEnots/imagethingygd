@@ -23,7 +23,7 @@ inline std::vector<bool> visible(Image const& im,std::vector<Primitive>const& sh
     });
     return keep;
 }
-inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effort,int target,bool ellipse,int totalLimit,std::function<void(int,int)> progress={}){
+inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effort,int target,bool ellipse,int totalLimit,std::function<void(int,int)> progress={},vector::Catalog const* catalog=nullptr,bool moveParts=true){
     if(frames.empty()||fps<1||budget<1||budget>1800||totalLimit<1)throw std::runtime_error("Invalid animation settings");
     Plan plan;plan.w=frames[0].w;plan.h=frames[0].h;plan.fps=fps;plan.frames=int(frames.size());
     std::vector<Active> active;
@@ -41,12 +41,12 @@ inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effo
         vector::VecResult result;
         std::vector<size_t> warmIds;
         if(!active.empty()){
-            vector::Search search(im,ellipse,false,0xA91F+unsigned(f));
+            vector::Search search(im,ellipse,false,0xA91F+unsigned(f),catalog);
             std::vector<Primitive> warm;
             for(auto const& a:active){
                 auto best=a.p;double gain=search.fixedGain(best),original=gain;
                 // Keep dimensions, angle and color. Nearby translation is cheaper than replacing a part.
-                for(int step:{1,3,6})for(auto [dx,dy]:std::array<std::pair<int,int>,8>{{{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}}}){
+                if(moveParts)for(int step:{1,3,6})for(auto [dx,dy]:std::array<std::pair<int,int>,8>{{{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}}}){
                     auto q=a.p;q.x+=dx*step;q.y+=dy*step;double v=search.fixedGain(q);
                     // Small motion has an extra trigger cost, so require a meaningful improvement.
                     if(v>gain+std::max(300.,std::max(0.,original)*.015)){best=q;gain=v;}
@@ -58,16 +58,16 @@ inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effo
             result=search.run(budget,effort,goal,std::move(warm),true);
             // On a changed scene, allow a clean fit rather than keeping obsolete parts.
             if(result.loss>goal*1.4 && int(result.shapes.size())>=budget){
-                auto fresh=vector::optimize(im,budget,effort,target,ellipse,false);
+                auto fresh=vector::optimize(im,budget,effort,target,ellipse,false,catalog);
                 if(fresh.loss<result.loss*.82){result=std::move(fresh);warmIds.clear();}
             }
-        }else result=vector::optimize(im,budget,effort,target,ellipse,false);
+        }else result=vector::optimize(im,budget,effort,target,ellipse,false,catalog);
         auto keep=visible(im,result.shapes);
         int z=-999;
         for(size_t i=0;i<warmIds.size();++i)if(keep[i])z=std::max(z,plan.tracks[warmIds[i]].z+1);
         int newCount=0;for(size_t i=warmIds.size();i<keep.size();++i)if(keep[i])++newCount;
         if(z+newCount>1000){ // Avoid exceeding the editor's conservative Z-order range.
-            result=vector::optimize(im,budget,effort,target,ellipse,false);warmIds.clear();keep=visible(im,result.shapes);z=-999;
+            result=vector::optimize(im,budget,effort,target,ellipse,false,catalog);warmIds.clear();keep=visible(im,result.shapes);z=-999;
         }
         std::vector<Active> next;
         for(size_t i=0;i<result.shapes.size();++i){
@@ -94,8 +94,8 @@ inline Plan optimize(std::vector<Image>const& frames,int fps,int budget,int effo
     plan.meanError/=plan.frames;if(progress)progress(plan.frames,plan.frames);return plan;
 }
 struct Export {std::string raw;size_t objects=0,triggers=0,groups=0;int kickoffGroup=0;};
-inline Export serialize(Plan const& plan,double width,int layer,std::function<int()> allocate){
-    if(plan.frames<=0||plan.w<=0||width<=0||plan.tracks.empty())throw std::runtime_error("No animation shapes");
+inline Export serialize(Plan const& plan,double width,int layer,std::function<int()> allocate,double speed=1.0){
+    if(plan.frames<=0||plan.w<=0||width<=0||plan.tracks.empty()||speed<=0)throw std::runtime_error("No animation shapes");
     Export out;std::ostringstream os;os.imbue(std::locale::classic());os<<std::fixed<<std::setprecision(6);
     std::set<int> used;
     auto group=[&](){int g=allocate();if(g<1||g>9999||!used.insert(g).second)throw std::runtime_error("Not enough free GD group IDs (maximum 9999). Use a level with more free groups or reduce the animation complexity.");++out.groups;return g;};
@@ -124,10 +124,11 @@ inline Export serialize(Plan const& plan,double width,int layer,std::function<in
     }
     for(size_t i=0;i<plan.tracks.size();++i){
         auto const& t=plan.tracks[i];auto const& p=t.first;
-        const int id=p.kind==Kind::Ellipse?497:3092;const double base=id==497?50.:1.;
+        int id=p.kind==Kind::Ellipse?497:3092;double baseX=id==497?50.:1.,baseY=baseX;
+        if(p.kind==Kind::Decoration&&p.mask){id=p.mask->id;baseX=p.mask->width;baseY=p.mask->height;}
         auto [h,s,v]=hsv(p.color);
         os<<"1,"<<id<<",2,"<<centerX+(p.x-plan.w*.5)*u<<",3,"<<centerY+(plan.h*.5-p.y)*u<<",6,"<<p.angle*180/std::numbers::pi
-          <<",20,"<<layer<<",21,1010,22,1010,24,5,25,"<<t.z<<",41,1,42,1,43,"<<h<<"a"<<s<<"a"<<v<<"a1a1,44,"<<h<<"a"<<s<<"a"<<v<<"a1a1,64,1,67,1,121,1,128,"<<2*p.rx*u/base<<",129,"<<2*p.ry*u/base
+          <<",20,"<<layer<<",21,1010,22,1010,24,5,25,"<<t.z<<",41,1,42,1,43,"<<h<<"a"<<s<<"a"<<v<<"a1a1,44,"<<h<<"a"<<s<<"a"<<v<<"a1a1,64,1,67,1,121,1,128,"<<2*p.rx*u/baseX<<",129,"<<2*p.ry*u/baseY
           <<",57,"<<master<<"."<<life.at({t.begin,t.end});
         if(motionGroups[i])os<<"."<<motionGroups[i];os<<";";++out.objects;
     }
@@ -142,7 +143,7 @@ inline Export serialize(Plan const& plan,double width,int layer,std::function<in
     auto alpha=[&](int belonging,int target,bool on){trigger(1007,belonging);os<<",51,"<<target<<",10,0,35,"<<int(on)<<";";};
     spawn(0,start,0);
     // Camera lock includes invisible parts so that future frames appear in the correct space.
-    trigger(901,start);os<<",51,"<<master<<",10,"<<double(plan.frames)/plan.fps+.1<<",141,1,142,1,143,1,144,1;";
+    trigger(901,start);os<<",51,"<<master<<",10,"<<double(plan.frames)/plan.fps/speed+.1<<",141,1,142,1,143,1,144,1;";
     for(auto const& [interval,g]:life){
         auto [first,last]=interval;
         if(first>0){alpha(start,g,false);alpha(event(first),g,true);}
@@ -152,7 +153,17 @@ inline Export serialize(Plan const& plan,double width,int layer,std::function<in
     for(auto const& [key,g]:motionBank)for(auto const& [frame,dx,dy]:key){
         trigger(901,event(frame));os<<",51,"<<g<<",10,0,393,1,28,"<<dx<<",29,"<<dy<<";";
     }
-    for(auto [frame,g]:events)spawn(start,g,double(frame)/plan.fps);
+    // A single relative-delay chain instead of hundreds of simultaneous pending spawns.
+    int previousFrame=0,previousGroup=start;
+    for(auto [frame,g]:events){
+        spawn(previousGroup,g,double(frame-previousFrame)/plan.fps/speed);
+        previousFrame=frame;previousGroup=g;
+    }
+    // Keep a classic level long enough to show the whole clip, even at high player speed.
+    // An invisible non-colliding marker remains static, unlike the camera-follow art.
+    const double endX=std::max(600.,double(plan.frames)/plan.fps/speed*600.+600.);
+    os<<"1,3092,2,"<<endX<<",3,240,20,"<<layer<<",21,1011,24,5,25,-999,64,1,67,1,121,1,128,1,129,1;";
+    ++out.objects;
     out.raw=os.str();return out;
 }
 }
